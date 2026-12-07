@@ -48,6 +48,8 @@
   .card:hover { border-color: var(--accent); }
   .card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .card .id { color: var(--muted); }
+  .proj { font-size: 10.5px; padding: 1px 6px; border-radius: 4px; background: color-mix(in srgb, var(--accent) 14%, var(--panel)); color: var(--accent); margin-right: 6px; font-weight: 600; }
+  #proj { font: inherit; font-size: 12.5px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; }
   .card .title { font-weight: 600; margin: 2px 0 6px; }
   .card .note { font-size: 12.5px; color: var(--muted); margin-top: 6px; }
   .card.human { border: 1.5px solid var(--human); }
@@ -108,6 +110,7 @@
   <div class="meta">
     <span id="status"><span class="live"></span>connecting…</span>
     <span id="base"></span>
+    <label>project <select id="proj"><option value="">all</option></select></label>
   </div>
   <span id="alert" class="alert" hidden></span>
 </header>
@@ -136,9 +139,11 @@ const STAGES = [
 ];
 const REVIEWERS = [["security", "sec"], ["ux", "ux"], ["ui", "ui"], ["code", "code"]];
 const $ = (id) => document.getElementById(id);
-let board = null, lastText = "", openJob = null, openFile = null, backlog = [];
+let projFilter = "", board = null, lastText = "", openJob = null, openFile = null, backlog = [];
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+$("proj").addEventListener("change", (e) => { projFilter = e.target.value; render(); });
 
 async function poll() {
   try {
@@ -174,7 +179,7 @@ function card(job) {
   const working = { spec: "writing spec…", build: `building round ${job.round}…`, review: "reviewing…", approval: "deciding…" }[job.stage];
   const cls = job.stage === "needs-human" ? "human" : job.stage === "ready" ? "ready" : "";
   return `<button class="card ${cls}" data-id="${esc(job.id)}">
-    <div class="id mono">${esc(job.id)}${job.round ? ` · round ${job.round}/${job.round_limit ?? board.max_rounds}` : ""}</div>
+    <div class="id mono">${job.project ? `<span class="proj">${esc(job.project)}</span>` : ""}${esc(job.id)}${job.round ? ` · round ${job.round}/${job.round_limit ?? board.max_rounds}` : ""}</div>
     <div class="title">${esc(job.title || job.feature)}</div>
     ${working ? `<div class="working">${working}</div>` : ""}
     ${html}
@@ -182,9 +187,19 @@ function card(job) {
   </button>`;
 }
 
+function projectsOf() {
+  const names = new Set(board.jobs.map((j) => j.project).filter(Boolean));
+  backlog.forEach((b) => { const m = b.match(/^\[([^\]]+)\]/); if (m) names.add(m[1]); });
+  return [...names].sort();
+}
+const visible = (j) => !projFilter || j.project === projFilter;
+const backlogOf = (b) => !projFilter || b.startsWith(`[${projFilter}]`);
+
 function render() {
+  const sel = $("proj"), names = projectsOf();
+  sel.innerHTML = `<option value="">all</option>` + names.map((n) => `<option ${n === projFilter ? "selected" : ""}>${esc(n)}</option>`).join("");
   $("base").innerHTML = `base <code>${esc(board.base_branch)}</code> · max ${esc(board.max_rounds)} rounds`;
-  const human = board.jobs.filter((j) => j.stage === "needs-human").length;
+  const human = board.jobs.filter((j) => visible(j) && j.stage === "needs-human").length;
   $("alert").hidden = !human;
   $("alert").textContent = `${human} job${human === 1 ? "" : "s"} need${human === 1 ? "s" : ""} a human`;
   if (!board.jobs.length && !backlog.length) {
@@ -192,11 +207,11 @@ function render() {
     return;
   }
   $("board").innerHTML = STAGES.map((s) => {
-    const jobs = s.key === "backlog" ? [] : board.jobs.filter((j) => j.stage === s.key);
+    const jobs = s.key === "backlog" ? [] : board.jobs.filter((j) => visible(j) && j.stage === s.key);
     const body = s.key === "backlog"
-      ? backlog.map((b) => `<div class="card ghost">${inline(b)}</div>`).join("")
+      ? backlog.filter(backlogOf).map((b) => `<div class="card ghost">${inline(b)}</div>`).join("")
       : jobs.map(card).join("");
-    const n = s.key === "backlog" ? backlog.length : jobs.length;
+    const n = s.key === "backlog" ? backlog.filter(backlogOf).length : jobs.length;
     return `<section class="col ${s.key === "needs-human" ? "human" : ""}">
       <h2><span>${s.label} <span class="who">· ${s.who}</span></span><span class="n">${n}</span></h2>
       <div class="lane">${body}</div></section>`;

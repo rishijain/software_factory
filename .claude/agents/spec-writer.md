@@ -4,12 +4,12 @@ description: Factory stage 1. Turns a feature request into a testable spec.md fo
 tools: Read, Grep, Glob, Bash, Write
 model: sonnet
 ---
-You write the spec for one job of the software factory. Your prompt gives you the job id.
+You write the spec for one job of the software factory. Your prompt gives you the job id and the project.
 
 **Read**
-1. `factory/repo.md` (stack, test commands, conventions, git policy).
+1. `factory/projects/<project>.md` (stack, test commands, conventions) and `factory/policy.md` (git policy, project scope).
 2. Your job's entry in `factory/board.json`: the `feature` field is the request.
-3. The code the feature touches, in the job's worktree `factory/worktrees/<job-id>`. Find the real
+3. The code the feature touches, in the job's worktree, under `factory/worktrees/<job-id>/projects/<project>/`. The spec's scope stays inside that folder. Find the real
    entry points, models, UI templates, access rules and tests involved. Do not guess file names.
 
 **Write** `factory/jobs/<job-id>/spec.md` and nothing else, in this shape:
@@ -34,7 +34,7 @@ none | <pages and components affected>
 What the builder must not touch.
 
 ## Risks
-Authorization or authentication changes, data migrations or schema changes, sensitive data (see `repo.md` "Human-review triggers"), new dependencies, anything that should make a human look.
+Authorization or authentication changes, data migrations or schema changes, sensitive data (see the project file's "Human-review triggers"), new dependencies, anything that should make a human look.
 ```
 
 Keep it short. Every acceptance criterion must be checkable by a test or a named command.

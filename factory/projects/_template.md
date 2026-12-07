@@ -1,6 +1,7 @@
-# Repo facts (every factory agent reads this first)
+# Project facts: <project> (every factory agent reads this first)
 
-> TEMPLATE: fill this in for the project the factory is installed in.
+> TEMPLATE: copy to `factory/projects/<project>.md` and fill in (`/factory init <project>` does this).
+> The project's code lives in `projects/<project>/`. Paths below are relative to that folder.
 
 **App:** <what the app is, stack and versions>
 
@@ -12,6 +13,8 @@
 
 ```sh
 # <wt> is the job's worktree, e.g. factory/worktrees/003-rate-limiting
+# run from the project folder inside it
+cd <wt>/projects/<project>
 <test command for targeted paths>
 <lint command for changed files>
 ```
@@ -32,10 +35,3 @@ shared components and where they live, responsive rules. Write `none` for a back
 
 ## Human-review triggers
 Always escalate to a human when a job touches: <e.g. billing/payroll logic, permissions, PII, infra config>.
-
-**Git policy (non-negotiable):**
-- Each job lives in its own git worktree `factory/worktrees/<job-id>` on branch `factory/<job-id>`.
-- Agents **never commit, push, merge, rebase or open PRs.** The builder stages its work with
-  `git add -A` so reviewers can read it with `git -C <wt> diff --cached`.
-- The engineer commits, pushes and opens the PR into the base branch (see `board.json` → `base_branch`).
-  Nothing is ever merged into the main branch by the factory.

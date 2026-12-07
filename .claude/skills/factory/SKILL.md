@@ -1,7 +1,7 @@
 ---
 name: factory
 description: Run the software factory. A feature goes through spec, build, four parallel reviews and an approver, with state in factory/board.json. Use only when the user types /factory.
-argument-hint: "<feature> | next | approve <job-id> | rework <job-id> <note>"
+argument-hint: "init | <feature> | next | approve <job-id> | rework <job-id> <note>"
 disable-model-invocation: true
 ---
 # /factory: you are the orchestrator
@@ -50,7 +50,23 @@ happens.
 
 ## Commands
 
+### `/factory init`
+One-time setup that fills in `factory/repo.md`. Run it on a fresh install, or again to refresh.
+1. **Check.** `factory/repo.md`, `factory/board.json` and `.claude/agents/` must exist. If not, tell
+   the user to install the factory files first, and stop.
+2. **Scout.** Spawn `repo-scout`: "Repo root `<cwd>`. Write `factory/repo.md`." It returns the detected
+   base branch and a list of unknowns.
+3. **Wire up.** Set `base_branch` in `factory/board.json` to the branch the scout reported (keep the
+   rest of the file). Ensure `.gitignore` contains the line `factory/worktrees/` (append it if missing,
+   create the file if needed).
+4. **Confirm.** Show the user `git diff factory/repo.md .gitignore` (or the file itself if untracked)
+   and the scout's unknowns. Ask them to correct anything wrong. Apply their corrections to
+   `factory/repo.md` yourself, since this is a small text edit and not agent work. Do not commit.
+5. **Report** in 2-3 lines: what was filled in, what still needs the engineer, and that
+   `/factory <feature>` is ready to use.
+
 ### `/factory <feature>`: new job
+0. If `factory/repo.md` still contains `TEMPLATE:`, tell the user to run `/factory init` first and stop.
 1. **Create.** The id is the next 3-digit number after the highest existing job id, plus a 2-4 word
    kebab slug (`004-csv-export`). Create `factory/jobs/<id>/`. Then create the worktree:
    `git worktree add -b factory/<id> factory/worktrees/<id> <base_branch>`.

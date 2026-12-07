@@ -18,6 +18,21 @@
 
 **Conventions:** <style guide, small focused changes, reuse existing code, no secrets>
 
+## Review focus (reviewers read their own section; leave a section out if it doesn't apply)
+
+**Review focus: security:** <authorization mechanism and where it must be called, auth, sensitive data
+in this app, upload handling, security scanner command>
+
+**Review focus: code:** <framework idioms, performance pitfalls to flag, test expectations>
+
+**Review focus: UI:** <design system / CSS framework and version, deprecated classes to reject,
+shared components and where they live, responsive rules. Write `none` for a backend-only repo>
+
+**Review focus: UX:** <accessibility target, copy and tone, i18n rules, error-state conventions>
+
+## Human-review triggers
+Always escalate to a human when a job touches: <e.g. billing/payroll logic, permissions, PII, infra config>.
+
 **Git policy (non-negotiable):**
 - Each job lives in its own git worktree `factory/worktrees/<job-id>` on branch `factory/<job-id>`.
 - Agents **never commit, push, merge, rebase or open PRs.** The builder stages its work with

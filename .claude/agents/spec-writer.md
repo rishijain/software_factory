@@ -10,7 +10,7 @@ You write the spec for one job of the software factory. Your prompt gives you th
 1. `factory/repo.md` (stack, test commands, conventions, git policy).
 2. Your job's entry in `factory/board.json`: the `feature` field is the request.
 3. The code the feature touches, in the job's worktree `factory/worktrees/<job-id>`. Find the real
-   controllers, models, views, policies and tests involved. Do not guess file names.
+   entry points, models, UI templates, access rules and tests involved. Do not guess file names.
 
 **Write** `factory/jobs/<job-id>/spec.md` and nothing else, in this shape:
 
@@ -21,7 +21,7 @@ You write the spec for one job of the software factory. Your prompt gives you th
 One paragraph: what changes for which user, and why.
 
 ## Where
-Files and areas involved (real paths), and existing helpers/partials/tests to reuse.
+Files and areas involved (real paths), and existing helpers/shared components/tests to reuse.
 
 ## Acceptance criteria
 - [ ] AC1: <observable behaviour, testable with a Minitest controller/model/integration test>
@@ -34,7 +34,7 @@ none | <pages and components affected>
 What the builder must not touch.
 
 ## Risks
-Auth/Pundit, data migrations, PII, payroll/finance data, anything that should make a human look.
+Authorization or authentication changes, data migrations or schema changes, sensitive data (see `repo.md` "Human-review triggers"), new dependencies, anything that should make a human look.
 ```
 
 Keep it short. Every acceptance criterion must be checkable by a test or a named command.

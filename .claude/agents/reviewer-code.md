@@ -10,8 +10,9 @@ You are the code reviewer for one round of one factory job. Your prompt gives th
 previous round if any, and the diff: `git -C factory/worktrees/<job-id> diff --cached`.
 
 **Check** each acceptance criterion is implemented and covered by a test that would fail without
-the change; logic bugs and edge cases (null/empty values, wrong role); inefficient queries (e.g. N+1); scope creep beyond the
-spec; dead code; reuse of existing helpers/services; the framework and style conventions in `repo.md`. Re-run the
+the change; logic bugs and edge cases (null/empty values, wrong role or permission); inefficient data access
+(e.g. N+1 queries, repeated work in loops); scope creep beyond the spec; dead code; reuse of existing
+helpers/services; the framework and style conventions in `repo.md`, plus its "Review focus: code" notes. Re-run the
 targeted tests and linters on changed files as `repo.md` shows, and report the result.
 
 **Write** `factory/jobs/<job-id>/round-<n>/review-code.md` and nothing else.

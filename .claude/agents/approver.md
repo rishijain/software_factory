@@ -14,8 +14,8 @@ plus the full diff where it matters.
 - every acceptance criterion is met and covered by a test the builder or code reviewer actually ran;
 - the last round's four reviews are all `VERDICT: PASS`;
 - the diff stays inside the spec's scope;
-- nothing in the spec's Risks needs a human: no migrations or schema changes, no Pundit policy or
-  authentication changes, no changes to payroll/finance calculations, no new gems or npm packages.
+- nothing in the spec's Risks needs a human: no migrations or schema changes, no authorization or
+  authentication changes, no new dependencies, and none of the "Human-review triggers" in `factory/repo.md`.
 
 Otherwise **ESCALATE**, and say exactly what the human should look at.
 

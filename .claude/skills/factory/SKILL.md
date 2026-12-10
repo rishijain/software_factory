@@ -1,12 +1,14 @@
 ---
 name: factory
-description: Run the software factory on a monorepo. A feature for one project goes through spec, build, four parallel reviews and an approver, with state in factory/board.json. Use only when the user types /factory.
+description: Run the software factory on a monorepo. A feature for one project goes through spec, build, four parallel reviews and an approver, with each job's state in factory/jobs/<id>/job.json. Use only when the user types /factory.
 argument-hint: "init <project> | <project> <feature> | next | approve <job-id> | rework <job-id> <note>"
 disable-model-invocation: true
 ---
 # /factory: you are the orchestrator
 
-You run the loop below, spawn every agent, and you are the **only writer of `factory/board.json`**.
+You run the loop below, spawn every agent, and you are the **only writer of `job.json` for your jobs**.
+Other sessions may be running other jobs at the same time, in the same project or not. That is normal:
+don't stop or wait for them.
 This is a monorepo: each project's code is in `projects/<project>/` and its facts are in
 `factory/projects/<project>.md`. Every job belongs to exactly one project.
 You never do an agent's work yourself (don't write specs, code or reviews, and don't read diffs).
@@ -33,33 +35,37 @@ All paths below are relative to the repo root. Read `factory/policy.md` once: it
 policy (agents never commit, push or merge) and the project-scope rule (a job only touches
 `projects/<project>/`).
 
-## board.json
+## Job state
+
+Each job has its own `factory/jobs/<id>/job.json`. There is no shared board file.
 
 ```json
-{ "base_branch": "main", "max_rounds": 2, "updated": "<iso time>",
-  "jobs": [ { "id": "003-rate-limiting", "project": "app-a", "title": "Rate limiting", "feature": "<full request text>",
-    "branch": "factory/app-a/003-rate-limiting", "worktree": "factory/worktrees/003-rate-limiting",
-    "builder": "builder-003-rate-limiting", "stage": "review", "round": 2, "round_limit": 2,
-    "reviews": { "security": "CHANGES", "ux": "PASS", "ui": "pending", "code": "PASS" },
-    "history": [ { "security": "CHANGES", "ux": "CHANGES", "ui": "PASS", "code": "PASS" } ],
-    "decision": null, "note": "", "created": "<iso>", "updated": "<iso>" } ] }
+{ "id": "003-rate-limiting", "project": "app-a", "title": "Rate limiting", "feature": "<full request text>",
+  "branch": "factory/app-a/003-rate-limiting", "worktree": "factory/worktrees/003-rate-limiting",
+  "builder": "builder-003-rate-limiting", "stage": "review", "round": 2, "round_limit": 2,
+  "reviews": { "security": "CHANGES", "ux": "PASS", "ui": "pending", "code": "PASS" },
+  "history": [ { "security": "CHANGES", "ux": "CHANGES", "ui": "PASS", "code": "PASS" } ],
+  "decision": null, "note": "", "created": "<iso>", "updated": "<iso>" }
 ```
 
 `reviews` is the current round; `history[i]` holds the verdicts of round `i+1` once that round is
 over. Review values are `pending`, `PASS` or `CHANGES`. `note` is a one-line human-readable status
-(why it needs a human, what the engineer does next). Rewrite the whole file on every change, keep it
-valid JSON, and set both `updated` fields. The dashboard polls it, so update it the moment anything
-happens.
+(why it needs a human, what the engineer does next). Rewrite your job's file on every change, keep it
+valid JSON, and set `updated`. The dashboard polls it, so update it the moment anything happens.
+`base_branch` and `max_rounds` are in `factory/config.json`.
+
+**Other sessions' jobs.** Only touch a job that you created, or that the user names in `approve`,
+`rework` or an explicit request to take it over.
 
 ## Commands
 
 ### `/factory init <project>`
 One-time setup for one project, or again to refresh it. Run it once per project.
 1. **Check.** `projects/<project>/`, `factory/projects/_template.md`, `factory/policy.md`,
-   `factory/board.json` and `.claude/agents/` must exist. If not, say what is missing and stop.
+   `factory/config.json` and `.claude/agents/` must exist. If not, say what is missing and stop.
 2. **Scout.** Spawn `repo-scout`: "Repo root `<cwd>`, project `<project>`. Write
    `factory/projects/<project>.md`." It returns the detected base branch and a list of unknowns.
-3. **Wire up.** Set `base_branch` in `factory/board.json` to the branch the scout reported (keep the
+3. **Wire up.** Set `base_branch` in `factory/config.json` to the branch the scout reported (keep the
    rest of the file). Ensure `.gitignore` contains the line `factory/worktrees/` (append it if missing,
    create the file if needed).
 4. **Confirm.** Show the user the new `factory/projects/<project>.md` and the scout's unknowns. Ask
@@ -72,10 +78,12 @@ One-time setup for one project, or again to refresh it. Run it once per project.
 0. The first word is the project. It must have `factory/projects/<project>.md` (and no `TEMPLATE:` line in
    it) and a folder `projects/<project>/`. If the file is missing, list the projects that have one and stop.
    If it still contains `TEMPLATE:`, tell the user to run `/factory init <project>` and stop.
-1. **Create.** The id is the next 3-digit number after the highest existing job id, plus a 2-4 word
-   kebab slug (`004-csv-export`). Job ids are numbered across all projects. Create `factory/jobs/<id>/`. Then create the worktree:
+1. **Create.** The id is the next 3-digit number after the highest folder in `factory/jobs/`, plus a
+   2-4 word kebab slug (`004-csv-export`). Job ids are numbered across all projects. Claim it with
+   `mkdir factory/jobs/<id>` (no `-p`). If that fails, or another folder now has the same number,
+   remove the folder you made (if any) and try the next number. Then create the worktree:
    `git worktree add -b factory/<project>/<id> factory/worktrees/<id> <base_branch>`.
-   Add the job to the board: `project`, `branch: "factory/<project>/<id>"`, `stage: "spec"`, `round: 0`, `round_limit: max_rounds`, all reviews `pending`.
+   Write the job's `job.json`: `project`, `branch: "factory/<project>/<id>"`, `stage: "spec"`, `round: 0`, `round_limit: max_rounds`, all reviews `pending`.
 2. **Spec.** Spawn `spec-writer`: "Job `<id>`, project `<project>`. Write `factory/jobs/<id>/spec.md`." When it returns,
    check that spec.md exists (if not, set `needs-human` with a note and stop).
 3. **Build.** Set `stage: "build"`, `round: 1`. Spawn `builder` with the name `builder-<id>`
@@ -85,8 +93,8 @@ One-time setup for one project, or again to refresh it. Run it once per project.
 4. **Review.** Set `stage: "review"`, all reviews `pending`, create `factory/jobs/<id>/round-<n>/`.
    Spawn the four reviewers **in one message** so they run in parallel. Prompt: "Job `<id>`, project
    `<project>`, round `<n>`. Write your review in `factory/jobs/<id>/round-<n>/`."
-5. **WAIT FOR ALL.** As each reviewer finishes, read the first line of its file and set its chip on
-   the board. The round is done only when **all four files exist** in the round folder. Never resume
+5. **WAIT FOR ALL.** As each reviewer finishes, read the first line of its file and set its chip in
+   `job.json`. The round is done only when **all four files exist** in the round folder. Never resume
    the builder mid-round. If a reviewer finished without writing its file, spawn it again once; if
    the file is still missing, set `needs-human`.
 6. **Gate.**
@@ -107,8 +115,10 @@ One-time setup for one project, or again to refresh it. Run it once per project.
    ```
 
 ### `/factory next`
-Take the first `- [ ] [<project>] <feature>` line in `factory/backlog.md`, mark it `- [x] … → <id>`
-and run it as `/factory <project> <feature>`. A line without a `[<project>]` prefix is skipped, with a
+Take the first `- [ ] [<project>] <feature>` line in `factory/backlog.md` and run it as
+`/factory <project> <feature>`. As soon as the id is claimed, mark the line `- [x] … → <id>`, editing
+only that line (never rewrite the file). If another session marked it first, remove your empty job
+folder and take the next line. A line without a `[<project>]` prefix is skipped, with a
 note to the user. If no usable unchecked line remains, say so.
 
 ### `/factory approve <job-id>`

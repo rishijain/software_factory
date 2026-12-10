@@ -4,7 +4,7 @@
 - Each job lives in its own git worktree `factory/worktrees/<job-id>` on branch `factory/<project>/<job-id>`.
 - Agents **never commit, push, merge, rebase or open PRs.** The builder stages its work with
   `git add -A` so reviewers can read it with `git -C <wt> diff --cached`.
-- The engineer commits, pushes and opens the PR into the base branch (see `board.json` → `base_branch`).
+- The engineer commits, pushes and opens the PR into the base branch (see `factory/config.json` → `base_branch`).
   Nothing is ever merged into the main branch by the factory.
 
 **Project scope (non-negotiable):** this is a monorepo. A job belongs to one project and may only

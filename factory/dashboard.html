@@ -139,28 +139,42 @@ const STAGES = [
 ];
 const REVIEWERS = [["security", "sec"], ["ux", "ux"], ["ui", "ui"], ["code", "code"]];
 const $ = (id) => document.getElementById(id);
-let projFilter = "", board = null, lastText = "", openJob = null, openFile = null, backlog = [];
+let projFilter = "", board = null, lastText = "", seen = {}, openJob = null, openFile = null, backlog = [];
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 $("proj").addEventListener("change", (e) => { projFilter = e.target.value; render(); });
 
+const get = (url) => fetch(url, { cache: "no-store" }).then((r) => { if (!r.ok) throw new Error(r.status); return r.text(); });
+
+// One job.json per job. The job folders come from http.server's directory listing.
+async function loadBoard() {
+  const [config, listing] = await Promise.all([get("config.json"), get("jobs/")]);
+  const ids = [...listing.matchAll(/href="([^"/]+)\/"/g)].map((m) => decodeURIComponent(m[1])).sort();
+  const jobs = await Promise.all(ids.map(async (id) => {
+    // A missing or half-written file keeps the last good copy until the next poll.
+    try { seen[id] = JSON.parse(await get(`jobs/${id}/job.json`)); } catch (e) {}
+    return seen[id];
+  }));
+  const found = jobs.filter(Boolean);
+  const updated = found.map((j) => j.updated).filter(Boolean).sort((x, y) => new Date(x) - new Date(y)).pop();
+  return { ...JSON.parse(config), updated, jobs: found };
+}
+
 async function poll() {
   try {
-    const res = await fetch("board.json", { cache: "no-store" });
-    if (!res.ok) throw new Error(res.status);
-    const text = await res.text();
-    const bl = await fetch("backlog.md", { cache: "no-store" }).then((r) => (r.ok ? r.text() : "")).catch(() => "");
+    const next = await loadBoard();
+    const text = JSON.stringify(next);
+    const bl = await get("backlog.md").catch(() => "");
     const items = bl.split("\n").filter((l) => /^\s*- \[ \]/.test(l)).map((l) => l.replace(/^\s*- \[ \]\s*/, ""));
-    $("status").innerHTML = `<span class="live"></span>live · ${board?.updated ? "updated " + new Date(board.updated).toLocaleTimeString() : "no runs yet"}`;
+    $("status").innerHTML = `<span class="live"></span>live · ${next.updated ? "updated " + new Date(next.updated).toLocaleTimeString() : "no runs yet"}`;
     if (text === lastText && items.join("|") === backlog.join("|")) return;
-    lastText = text; backlog = items; board = JSON.parse(text);
-    $("status").innerHTML = `<span class="live"></span>live · ${board.updated ? "updated " + new Date(board.updated).toLocaleTimeString() : "no runs yet"}`;
+    lastText = text; backlog = items; board = next;
     render();
     const want = openJob || decodeURIComponent(location.hash.slice(1));
     if (want) { const j = board.jobs.find((x) => x.id === want); if (j) openDrawer(j, openFile); }
   } catch (e) {
-    $("status").innerHTML = `<span class="live off"></span>can't read board.json. Run <code>python3 -m http.server</code> in factory/`;
+    $("status").innerHTML = `<span class="live off"></span>can't read the factory files. Run <code>python3 -m http.server</code> in factory/`;
   }
 }
 

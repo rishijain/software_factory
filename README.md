@@ -8,7 +8,7 @@ A Claude Code loop for a monorepo: feature → spec → build → 4 parallel rev
 factory/
   policy.md               git policy + project-scope rule (shared by all projects)
   projects/<project>.md   per-project facts: stack, verified commands, conventions, review focus
-  board.json  backlog.md  jobs/  dashboard.html
+  config.json  backlog.md  jobs/<id>/job.json  dashboard.html
 projects/<project>/       the code; a job only ever changes files in its own project folder
 ```
 
@@ -19,7 +19,7 @@ cp -R factory /path/to/repo/
 ```
 Then, for each project, run `/factory init <project>` in Claude Code. The `repo-scout` agent inspects
 `projects/<project>/`, fills in `factory/projects/<project>.md`, sets `base_branch` in
-`factory/board.json` and adds `factory/worktrees/` to `.gitignore`. Review what it wrote, then run
+`factory/config.json` and adds `factory/worktrees/` to `.gitignore`. Review what it wrote, then run
 `/factory <project> <feature>`, or add `- [ ] [<project>] <feature>` lines to `factory/backlog.md`
 and run `/factory next`.
 

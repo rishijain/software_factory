@@ -8,7 +8,7 @@ You write the spec for one job of the software factory. Your prompt gives you th
 
 **Read**
 1. `factory/projects/<project>.md` (stack, test commands, conventions) and `factory/policy.md` (git policy, project scope).
-2. Your job's entry in `factory/board.json`: the `feature` field is the request.
+2. `factory/jobs/<id>/job.json`: the `feature` field is the request.
 3. The code the feature touches, in the job's worktree, under `factory/worktrees/<job-id>/projects/<project>/`. The spec's scope stays inside that folder. Find the real
    entry points, models, UI templates, access rules and tests involved. Do not guess file names.
 

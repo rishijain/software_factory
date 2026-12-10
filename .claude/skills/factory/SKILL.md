@@ -20,10 +20,10 @@ feature ─► spec-writer ─► builder ─► security · ux · ui · code �
 
 | stage        | agent (`subagent_type`)                                   | writes                                   |
 |--------------|-----------------------------------------------------------|------------------------------------------|
-| `spec`       | `spec-writer` (opus)                                      | `jobs/<id>/spec.md`                      |
-| `build`      | `builder` (opus), named `builder-<id>`, resumed each round | code in worktree, `jobs/<id>/build.md`   |
-| `review`     | `reviewer-security` (opus), `reviewer-ux`, `reviewer-ui`, `reviewer-code` (sonnet) | `jobs/<id>/round-<n>/review-<kind>.md` |
-| `approval`   | `approver` (opus)                                         | `jobs/<id>/decision.md`                  |
+| `spec`       | `spec-writer` (sonnet)                                      | `jobs/<id>/spec.md`                      |
+| `build`      | `builder` (sonnet), named `builder-<id>`, resumed each round | code in worktree, `jobs/<id>/build.md`   |
+| `review`     | `reviewer-security`, `reviewer-ux`, `reviewer-ui`, `reviewer-code` (all sonnet) | `jobs/<id>/round-<n>/review-<kind>.md` |
+| `approval`   | `approver` (sonnet)                                         | `jobs/<id>/decision.md`                  |
 | `needs-human`| nobody: wait for `/factory approve` or `/factory rework`   |                                          |
 | `ready`      | nobody: the engineer commits, pushes, opens the PR        |                                          |
 

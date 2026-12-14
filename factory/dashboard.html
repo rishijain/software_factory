@@ -212,7 +212,7 @@ const backlogOf = (b) => !projFilter || b.startsWith(`[${projFilter}]`);
 function render() {
   const sel = $("proj"), names = projectsOf();
   sel.innerHTML = `<option value="">all</option>` + names.map((n) => `<option ${n === projFilter ? "selected" : ""}>${esc(n)}</option>`).join("");
-  $("base").innerHTML = `base <code>${esc(board.base_branch)}</code> · max ${esc(board.max_rounds)} rounds`;
+  $("base").innerHTML = `max ${esc(board.max_rounds)} rounds`;
   const human = board.jobs.filter((j) => visible(j) && j.stage === "needs-human").length;
   $("alert").hidden = !human;
   $("alert").textContent = `${human} job${human === 1 ? "" : "s"} need${human === 1 ? "s" : ""} a human`;

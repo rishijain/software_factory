@@ -1,0 +1,4 @@
+{
+  "_comment": "name -> repo. path is the absolute path of the project's own local repo; github is owner/repo (used for issues and PRs later); base_branch is what jobs branch from.",
+  "example-app": { "path": "/absolute/path/to/example-app", "github": "owner/example-app", "base_branch": "main" }
+}

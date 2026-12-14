@@ -1,33 +1,40 @@
 # Software factory
 
-A Claude Code loop for a monorepo: feature → spec → build → 4 parallel reviews → approver → ready for the engineer.
+A Claude Code loop that works across separate project repos: feature → spec → build → 4 parallel reviews → approver → ready for the engineer.
+
+This repo is the **home**. It holds the agents, the policy and the job state, but none of the project code.
+Each project stays its own git repo (history intact); the factory registers it and works in git worktrees of it.
 
 ## Layout
 ```
 .claude/ (agents, skill)
 factory/
-  policy.md               git policy + project-scope rule (shared by all projects)
+  policy.md               git policy + scope rule (shared by all projects)
+  projects.json           registry: name -> { path, github owner/repo, base_branch }
   projects/<project>.md   per-project facts: stack, verified commands, conventions, review focus
   config.json  backlog.md  jobs/<id>/job.json  dashboard.html
-projects/<project>/       the code; a job only ever changes files in its own project folder
+  worktrees/<id>/         (gitignored) a checkout of the project repo on branch factory/<id>
+~/projects/<project>/     your repos, wherever they are; only referenced by absolute path
 ```
 
-## Install into a monorepo
-```sh
-cp -R .claude/agents .claude/skills /path/to/repo/.claude/
-cp -R factory /path/to/repo/
+## Use
+Open Claude Code in this repo. For each project, once:
 ```
-Then, for each project, run `/factory init <project>` in Claude Code. The `repo-scout` agent inspects
-`projects/<project>/`, fills in `factory/projects/<project>.md`, sets `base_branch` in
-`factory/config.json` and adds `factory/worktrees/` to `.gitignore`. Review what it wrote, then run
-`/factory <project> <feature>`, or add `- [ ] [<project>] <feature>` lines to `factory/backlog.md`
-and run `/factory next`.
+/factory init <project> /absolute/path/to/repo
+```
+`repo-scout` reads that repo, registers it in `factory/projects.json` and fills in
+`factory/projects/<project>.md`. Review what it wrote. Then run `/factory <project> <feature>`, or add
+`- [ ] [<project>] <feature>` lines to `factory/backlog.md` and run `/factory next`.
 
-The agents are stack-agnostic. Everything project-specific (framework, design system, authorization
-library, scanners) lives in the "Review focus" sections of the project file.
-
-Branches are `factory/<project>/<job-id>`. Each project's CI lives in the repo-root `.github/workflows/`
-as its own file, filtered with `paths: ['projects/<project>/**']`. Agents never edit `.github/`.
+Jobs from different projects can run in parallel sessions. Job ids are global; the branch is `factory/<id>`
+in the project's repo. The engineer commits, pushes (to the project's own `origin`) and opens the PR.
+Agents never edit `.github/`; each project keeps its own CI.
 
 Dashboard: `cd factory && python3 -m http.server 8765`, open http://localhost:8765/dashboard.html
 (filter by project in the header).
+
+## Toward GitHub
+Each `job.json` records `repo` and `source` (`local` now, `github` + issue number later), so intake can
+become a second adapter beside `backlog.md`: `gh issue list --repo <owner/repo> --label factory` for each
+registered project. The planned shape is reusable workflows in this repo and a ~10-line caller workflow in each
+project repo, with a GitHub App for cross-repo access. The pipeline is a single entry point (not one workflow per stage).

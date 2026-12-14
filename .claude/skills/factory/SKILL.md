@@ -1,7 +1,7 @@
 ---
 name: factory
-description: Run the software factory on a monorepo. A feature for one project goes through spec, build, four parallel reviews and an approver, with each job's state in factory/jobs/<id>/job.json. Use only when the user types /factory.
-argument-hint: "init <project> | <project> <feature> | next | approve <job-id> | rework <job-id> <note>"
+description: Run the software factory over a set of separate project repos. A feature for one project goes through spec, build, four parallel reviews and an approver, with each job's state in factory/jobs/<id>/job.json. Use only when the user types /factory.
+argument-hint: "init <project> [path] | <project> <feature> | next | approve <job-id> | rework <job-id> <note>"
 disable-model-invocation: true
 ---
 # /factory: you are the orchestrator
@@ -9,8 +9,9 @@ disable-model-invocation: true
 You run the loop below, spawn every agent, and you are the **only writer of `job.json` for your jobs**.
 Other sessions may be running other jobs at the same time, in the same project or not. That is normal:
 don't stop or wait for them.
-This is a monorepo: each project's code is in `projects/<project>/` and its facts are in
-`factory/projects/<project>.md`. Every job belongs to exactly one project.
+This factory is a home that holds no project code. Each project is its own git repo, registered in
+`factory/projects.json` (`path`, `github`, `base_branch`); its facts are in `factory/projects/<project>.md`.
+Every job belongs to exactly one project. Jobs run in worktrees of the project's repo.
 You never do an agent's work yourself (don't write specs, code or reviews, and don't read diffs).
 Agents get their context from files. Your prompts give them only the job id, the project, the round, and paths.
 
@@ -32,8 +33,8 @@ feature ─► spec-writer ─► builder ─► security · ux · ui · code �
 | `ready`      | nobody: the engineer commits, pushes, opens the PR        |                                          |
 
 All paths below are relative to the repo root. Read `factory/policy.md` once: it holds the git
-policy (agents never commit, push or merge) and the project-scope rule (a job only touches
-`projects/<project>/`).
+policy (agents never commit, push or merge) and the scope rule (a worktree is the project's
+repo; never touch CI config).
 
 ## Job state
 
@@ -41,7 +42,8 @@ Each job has its own `factory/jobs/<id>/job.json`. There is no shared board file
 
 ```json
 { "id": "003-rate-limiting", "project": "app-a", "title": "Rate limiting", "feature": "<full request text>",
-  "branch": "factory/app-a/003-rate-limiting", "worktree": "factory/worktrees/003-rate-limiting",
+  "source": { "type": "local" }, "repo": "owner/app-a",
+  "branch": "factory/003-rate-limiting", "worktree": "factory/worktrees/003-rate-limiting",
   "builder": "builder-003-rate-limiting", "stage": "review", "round": 2, "round_limit": 2,
   "reviews": { "security": "CHANGES", "ux": "PASS", "ui": "pending", "code": "PASS" },
   "history": [ { "security": "CHANGES", "ux": "CHANGES", "ui": "PASS", "code": "PASS" } ],
@@ -52,38 +54,42 @@ Each job has its own `factory/jobs/<id>/job.json`. There is no shared board file
 over. Review values are `pending`, `PASS` or `CHANGES`. `note` is a one-line human-readable status
 (why it needs a human, what the engineer does next). Rewrite your job's file on every change, keep it
 valid JSON, and set `updated`. The dashboard polls it, so update it the moment anything happens.
-`base_branch` and `max_rounds` are in `factory/config.json`.
+`source` says where the request came from: `{"type": "local"}` for the CLI or backlog, later `{"type": "github", "issue": 42}` (with `repo` as `owner/repo`). `base_branch` is per project in `factory/projects.json`; `max_rounds` is in `factory/config.json`.
 
 **Other sessions' jobs.** Only touch a job that you created, or that the user names in `approve`,
 `rework` or an explicit request to take it over.
 
 ## Commands
 
-### `/factory init <project>`
-One-time setup for one project, or again to refresh it. Run it once per project.
-1. **Check.** `projects/<project>/`, `factory/projects/_template.md`, `factory/policy.md`,
-   `factory/config.json` and `.claude/agents/` must exist. If not, say what is missing and stop.
-2. **Scout.** Spawn `repo-scout`: "Repo root `<cwd>`, project `<project>`. Write
-   `factory/projects/<project>.md`." It returns the detected base branch and a list of unknowns.
-3. **Wire up.** Set `base_branch` in `factory/config.json` to the branch the scout reported (keep the
-   rest of the file). Ensure `.gitignore` contains the line `factory/worktrees/` (append it if missing,
-   create the file if needed).
-4. **Confirm.** Show the user the new `factory/projects/<project>.md` and the scout's unknowns. Ask
+### `/factory init <project> [path]`
+One-time setup for one project repo, or again to refresh it. Run it once per project.
+1. **Check.** `factory/projects/_template.md`, `factory/policy.md`, `factory/config.json`,
+   `factory/projects.json` and `.claude/agents/` must exist. Resolve the project's path: the `path`
+   argument if given, else its entry in `factory/projects.json`. If neither exists, ask the user for the path and stop.
+   The path must be an absolute path to a git repo (`git -C <path> rev-parse --git-dir`).
+2. **Register.** Add or update the project's entry in `factory/projects.json` (`path`; edit only that
+   entry). Remove the `example-app` entry if it is still there.
+3. **Scout.** Spawn `repo-scout`: "Factory home `<cwd>`, project `<project>`, project repo `<path>`. Write
+   `factory/projects/<project>.md`." It returns the base branch, the GitHub `owner/repo` and a list of unknowns.
+4. **Wire up.** Set `base_branch` and `github` for the project in `factory/projects.json`. Ensure `.gitignore`
+   contains the line `factory/worktrees/` (append it if missing, create the file if needed).
+5. **Confirm.** Show the user the new `factory/projects/<project>.md` and the scout's unknowns. Ask
    them to correct anything wrong. Apply their corrections yourself, since this is a small text edit
    and not agent work. Do not commit.
-5. **Report** in 2-3 lines: what was filled in, what still needs the engineer, and that
+6. **Report** in 2-3 lines: what was filled in, what still needs the engineer, and that
    `/factory <project> <feature>` is ready to use.
 
 ### `/factory <project> <feature>`: new job
-0. The first word is the project. It must have `factory/projects/<project>.md` (and no `TEMPLATE:` line in
-   it) and a folder `projects/<project>/`. If the file is missing, list the projects that have one and stop.
+0. The first word is the project. It must be in `factory/projects.json` with an existing git repo at its `path`,
+   and have `factory/projects/<project>.md` (and no `TEMPLATE:` line in it). If not, list the registered projects and stop.
    If it still contains `TEMPLATE:`, tell the user to run `/factory init <project>` and stop.
 1. **Create.** The id is the next 3-digit number after the highest folder in `factory/jobs/`, plus a
-   2-4 word kebab slug (`004-csv-export`). Job ids are numbered across all projects. Claim it with
+   2-4 word kebab slug (`004-csv-export`). Job ids are numbered across all projects, so they are unique everywhere. Claim it with
    `mkdir factory/jobs/<id>` (no `-p`). If that fails, or another folder now has the same number,
    remove the folder you made (if any) and try the next number. Then create the worktree:
-   `git worktree add -b factory/<project>/<id> factory/worktrees/<id> <base_branch>`.
-   Write the job's `job.json`: `project`, `branch: "factory/<project>/<id>"`, `stage: "spec"`, `round: 0`, `round_limit: max_rounds`, all reviews `pending`.
+   `git -C <path> worktree add -b factory/<id> <home>/factory/worktrees/<id> <base_branch>` (`<path>` and `<base_branch>` from
+   `factory/projects.json`, `<home>` the absolute path of the factory home).
+   Write the job's `job.json`: `project`, `repo`, `source`, `branch: "factory/<id>"`, `stage: "spec"`, `round: 0`, `round_limit: max_rounds`, all reviews `pending`.
 2. **Spec.** Spawn `spec-writer`: "Job `<id>`, project `<project>`. Write `factory/jobs/<id>/spec.md`." When it returns,
    check that spec.md exists (if not, set `needs-human` with a note and stop).
 3. **Build.** Set `stage: "build"`, `round: 1`. Spawn `builder` with the name `builder-<id>`
@@ -110,12 +116,12 @@ One-time setup for one project, or again to refresh it. Run it once per project.
 8. **Report** in 3-5 lines: the stage, the verdicts per round, and for `ready` the engineer hand-off:
    ```sh
    git -C factory/worktrees/<id> commit -m "<commit message from decision.md>"
-   git -C factory/worktrees/<id> push -u origin factory/<project>/<id>   # then open a PR into <base_branch>
-   git worktree remove factory/worktrees/<id>                    # after the PR merges
+   git -C factory/worktrees/<id> push -u origin factory/<id>   # then open a PR into <base_branch>
+   git -C <path> worktree remove <home>/factory/worktrees/<id>   # after the PR merges
    ```
 
 ### `/factory next`
-Take the first `- [ ] [<project>] <feature>` line in `factory/backlog.md` and run it as
+Take the first `- [ ] [<project>] <feature>` line in `factory/backlog.md` (the local intake; GitHub issues will be another source later) and run it as
 `/factory <project> <feature>`. As soon as the id is claimed, mark the line `- [x] … → <id>`, editing
 only that line (never rewrite the file). If another session marked it first, remove your empty job
 folder and take the next line. A line without a `[<project>]` prefix is skipped, with a

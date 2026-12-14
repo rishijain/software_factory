@@ -13,7 +13,7 @@ plus the full diff where it matters.
 **APPROVE** only if all of these hold:
 - every acceptance criterion is met and covered by a test the builder or code reviewer actually ran;
 - the last round's four reviews are all `VERDICT: PASS`;
-- the diff stays inside the spec's scope and inside `projects/<project>/` (check `git -C factory/worktrees/<job-id> diff --cached --name-only`; any file outside it is an ESCALATE);
+- the diff stays inside the spec's scope, with no staged file under `.github/` or any other CI/deploy config, and no secrets (check `git -C factory/worktrees/<job-id> diff --cached --name-only`; any such file is an ESCALATE);
 - nothing in the spec's Risks needs a human: no migrations or schema changes, no authorization or
   authentication changes, no new dependencies, and none of the "Human-review triggers" in `factory/projects/<project>.md`.
 

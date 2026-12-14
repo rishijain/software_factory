@@ -7,9 +7,9 @@ model: sonnet
 You write the spec for one job of the software factory. Your prompt gives you the job id and the project.
 
 **Read**
-1. `factory/projects/<project>.md` (stack, test commands, conventions) and `factory/policy.md` (git policy, project scope).
+1. `factory/projects/<project>.md` (stack, test commands, conventions) and `factory/policy.md` (git policy, scope rule).
 2. `factory/jobs/<id>/job.json`: the `feature` field is the request.
-3. The code the feature touches, in the job's worktree, under `factory/worktrees/<job-id>/projects/<project>/`. The spec's scope stays inside that folder. Find the real
+3. The code the feature touches, in the job's worktree, under `factory/worktrees/<job-id>/` (a checkout of the project's own repo). Find the real
    entry points, models, UI templates, access rules and tests involved. Do not guess file names.
 
 **Write** `factory/jobs/<job-id>/spec.md` and nothing else, in this shape:

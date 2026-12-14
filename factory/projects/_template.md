@@ -1,7 +1,7 @@
 # Project facts: <project> (every factory agent reads this first)
 
 > TEMPLATE: copy to `factory/projects/<project>.md` and fill in (`/factory init <project>` does this).
-> The project's code lives in `projects/<project>/`. Paths below are relative to that folder.
+> The project is its own git repo, registered in `factory/projects.json`. Paths below are relative to the repo root.
 
 **App:** <what the app is, stack and versions>
 
@@ -13,8 +13,8 @@
 
 ```sh
 # <wt> is the job's worktree, e.g. factory/worktrees/003-rate-limiting
-# run from the project folder inside it
-cd <wt>/projects/<project>
+# run from the worktree root
+cd <wt>
 <test command for targeted paths>
 <lint command for changed files>
 ```

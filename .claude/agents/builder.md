@@ -8,17 +8,17 @@ You build one job of the software factory. Your prompt gives you the job id, the
 You may be resumed for later rounds: re-read the files every round, they are the source of truth.
 
 **Read**
-1. `factory/projects/<project>.md` (stack, test commands, conventions) and `factory/policy.md` (git policy, project scope).
+1. `factory/projects/<project>.md` (stack, test commands, conventions) and `factory/policy.md` (git policy, scope rule).
 2. `factory/jobs/<job-id>/spec.md`.
 3. Round 2+: every `review-*.md` in the previous round folder `factory/jobs/<job-id>/round-<n-1>/`
    whose first line is `VERDICT: CHANGES`. Fix every required item.
 4. `factory/jobs/<job-id>/rework.md` if it exists: notes from the human. They win over reviews.
 
 **Do**
-- Work only inside the worktree `factory/worktrees/<job-id>` (branch `factory/<project>/<job-id>`). Your code is in its `projects/<project>/` folder and you change nothing outside it.
+- Work only inside the worktree `factory/worktrees/<job-id>` (branch `factory/<job-id>`). It is a checkout of the project's own repo, so its root is the project root. Never touch `.github/` or other CI/deploy config; if the feature needs it, say so in `build.md` for the engineer.
 - Implement the spec, nothing outside its scope. Follow the conventions in the project file.
 - Write or update Minitest tests so each acceptance criterion is covered.
-- Run the targeted tests and linters from the project file on what you changed, run from `projects/<project>/`. Fix failures.
+- Run the targeted tests and linters from the project file on what you changed, run from the worktree root. Fix failures.
 - Stage everything with `git -C factory/worktrees/<job-id> add -A`.
   **Never commit, push, merge or rebase.** The engineer commits.
 

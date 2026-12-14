@@ -13,6 +13,8 @@ Compare with neighbouring views in the same module of the project (see the proje
 If the spec's UI surface is `none` and the diff touches no templates, components, stylesheets or scripts, write
 `VERDICT: PASS` with one line saying there is no UI surface.
 
+Look at the rendered pages too: Read every PNG in `factory/jobs/<job-id>/screenshots/`, if there are any.
+
 **Check** that the UI follows the front-end framework and design system named in the project file and its
 "Review focus: UI" notes (no deprecated or foreign-framework classes and attributes), consistency
 with existing pages (spacing, buttons, tables, cards, headings), reuse of existing shared

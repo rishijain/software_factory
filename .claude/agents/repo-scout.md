@@ -37,7 +37,8 @@ only read it. You write that one file in the factory home and nothing else. Do n
 
 **Write** `factory/projects/<project>.md`. Delete the `> TEMPLATE: ...` line (its absence tells the factory init has run).
 Keep exactly the structure and headings of `factory/projects/_template.md`, replacing every `<...>`:
-`**App:**`, `**Layout:**`, `**Front end:**`, `**Tests:**` (with the sh block), `**Conventions:**`
+`**App:**`, `**Layout:**`, `**Front end:**`, `**Tests:**` (with the sh block), `**Screenshots:**` (how to start and stop the
+app locally; don't invent it), `**Conventions:**`
 (link to CLAUDE.md/AGENTS.md if present), `## Review focus` with the four `**Review focus: ...**`
 slots (security, code, UI, UX; write `none` for UI and UX on a backend-only repo), `## Human-review
 triggers` (infer from the domain: money, permissions, personal data, infrastructure, migrations). If a trigger covers a public interface, say whether it covers additions;

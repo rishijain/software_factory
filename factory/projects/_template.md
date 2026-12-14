@@ -19,6 +19,9 @@ cd <wt>
 <lint command for changed files>
 ```
 
+**Screenshots:** <how to run the app from a worktree on a given port `<port>` and stop it again, and its URL; or the
+static file to open. `none` for a project with no UI>
+
 **Conventions:** <style guide, small focused changes, reuse existing code, no secrets>
 
 ## Review focus (reviewers read their own section; leave a section out if it doesn't apply)

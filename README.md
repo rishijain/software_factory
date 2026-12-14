@@ -29,8 +29,11 @@ Open Claude Code in this repo. For each project, once:
 
 Jobs from different projects can run in parallel sessions. Job ids are global; the branch is `factory/<id>`
 in the project's repo. If the project's `origin` is on GitHub, a ready job is committed, pushed and opened as a PR automatically
-(`factory/open_pr.py`, needs a signed-in `gh`); otherwise the engineer does it. The engineer merges.
+(`factory/open_pr.py`, needs a signed-in `gh` with `pr create --attach`); otherwise the engineer does it. The engineer merges.
 Agents never edit `.github/`; each project keeps its own CI.
+
+For UI changes the builder screenshots the affected pages (`factory/screenshot.py`, needs Chrome). They show on the
+dashboard and are attached to the PR.
 
 Dashboard: `python3 factory/dashboard.py [port]`, open http://localhost:8765/dashboard.html
 (filter by project in the header). Cards waiting for a human have Approve, Request changes, Hold and Reject.

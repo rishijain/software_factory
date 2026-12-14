@@ -3,11 +3,12 @@
 
 usage: python3 factory/open_pr.py <job-id>
 
+Screenshots in jobs/<id>/screenshots/ are attached to the pull request.
 Does nothing unless the job's stage is "ready" and the project's origin is on github.com.
 Safe to run again: it reuses the open PR and pushes any newly staged changes to it.
 The result is saved in job.json as "pr_url", or "pr_error" if it failed.
 """
-import fcntl, json, os, re, subprocess, sys
+import fcntl, glob, json, os, re, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -16,7 +17,9 @@ def run(args, cwd):
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1")
     done = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, timeout=120)
     if done.returncode:
-        raise RuntimeError(f"{' '.join(args[:3])}: {(done.stderr or done.stdout).strip()[-600:]}")
+        error = RuntimeError(f"{' '.join(args[:3])}: {(done.stderr or done.stdout).strip()[-600:]}")
+        error.stdout = done.stdout.strip()
+        raise error
     return done.stdout.strip()
 
 
@@ -45,6 +48,25 @@ def github_repo(path):
     return match.group(1) if match else None
 
 
+def screenshots(folder):
+    """--attach arguments for the job's screenshots (gh takes at most 50)."""
+    shots = sorted(glob.glob(os.path.join(folder, "screenshots", "*.png")))[:50]
+    return [a for path in shots for a in ("--attach", f"{path}#{os.path.basename(path)[:-4].replace('-', ' ')}")]
+
+
+def with_screenshots(args, attach, cwd, retry_without=True):
+    """Run a gh command with attachments. Returns (output, warning); a failed upload never blocks the PR."""
+    if not attach:
+        return run(args, cwd), None
+    try:
+        return run(args + attach, cwd), None
+    except RuntimeError as e:
+        done = getattr(e, "stdout", "")
+        if "/pull/" in done:  # gh made it, but some uploads failed
+            return done, f"some screenshots were not uploaded: {e}"
+        return run(args, cwd) if retry_without else "", f"screenshots were not uploaded: {e}"
+
+
 def open_pr(root, job_id):
     """Returns the PR url, or None when there is nothing to do."""
     folder = os.path.join(root, "jobs", job_id)
@@ -64,19 +86,27 @@ def open_pr(root, job_id):
             branch = f"factory/{job_id}"
             decision = read(os.path.join(folder, "decision.md"))
             title = (section(decision, "Commit message").splitlines() or [""])[0].strip("` ") or job.get("title") or job_id
-            if run(["git", "diff", "--cached", "--name-only"], worktree):
+            attach, warning = screenshots(folder), None
+            committed = bool(run(["git", "diff", "--cached", "--name-only"], worktree))
+            if committed:
                 run(["git", "commit", "-q", "-m", title], worktree)
             run(["git", "push", "-q", "-u", "origin", branch], worktree)
             url = run(["gh", "pr", "list", "--repo", slug, "--head", branch, "--state", "open",
                        "--json", "url", "--jq", ".[0].url // \"\""], worktree)
-            if not url:
+            if url and committed and attach:
+                _, warning = with_screenshots(["gh", "pr", "comment", url, "--body", "Screenshots after the latest changes."],
+                                              attach, worktree, retry_without=False)
+            elif not url:
                 body = (f"Factory job `{job_id}` ({job.get('decision') or 'ready'}).\n\n"
                         f"## Request\n{job.get('feature', '')}\n\n## Review notes\n{section(decision, 'Why')}\n")
-                url = run(["gh", "pr", "create", "--repo", slug, "--base", base, "--head", branch,
-                           "--title", title, "--body", body], worktree).splitlines()[-1]
+                output, warning = with_screenshots(["gh", "pr", "create", "--repo", slug, "--base", base, "--head", branch,
+                                                    "--title", title, "--body", body], attach, worktree)
+                url = output.splitlines()[-1]
             job = json.loads(read(path))
-            job.update(pr_url=url, note=f"PR open, merge it on GitHub")
+            job.update(pr_url=url, note="PR open, merge it on GitHub")
             job.pop("pr_error", None)
+            if warning:
+                job["note"] = f"PR open; {warning}"
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as e:
             job = json.loads(read(path))
             job["pr_error"] = str(e)

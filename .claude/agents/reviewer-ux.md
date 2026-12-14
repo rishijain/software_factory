@@ -12,6 +12,8 @@ review from the previous round if any, and the diff: `git -C factory/worktrees/<
 If the spec's UI surface is `none` and the diff touches no templates, JS or user-facing text, write
 `VERDICT: PASS` with one line saying there is no UX surface.
 
+Look at the rendered pages too: Read every PNG in `factory/jobs/<job-id>/screenshots/`, if there are any.
+
 **Check** the user flow matches the spec, labels and error messages are clear, empty and error
 states exist, flash messages make sense, and accessibility (the target in the project file's "Review focus: UX", else WCAG 2.1 AA):
 form labels tied to inputs, keyboard reachability and focus order, focus management in modals,

@@ -63,6 +63,7 @@
   .actions button.go { background: var(--pass-bg); border-color: var(--pass); color: var(--pass); }
   .actions button.no { border-color: var(--human); color: var(--human); }
   .pr { display: inline-block; margin-top: 8px; font-weight: 600; color: var(--ready); }
+  .doc figure { margin: 14px 0; } .doc figure img { max-width: 100%; border: 1px solid var(--line); border-radius: 6px; }
   .held { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; }
   .next { margin-top: 10px; }
   .next pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin: 0 0 6px; font-size: 12px; }
@@ -339,6 +340,10 @@ async function openDrawer(job, prefer) {
     } catch (e) {}
   }));
   const files = found.filter(Boolean);
+  const dir = `jobs/${job.id}/screenshots/`;
+  const shots = await get(dir).then((t) => [...t.matchAll(/href="([^"/]+\.png)"/g)].map((m) => m[1])).catch(() => []);
+  if (shots.length) files.push({ path: "screenshots", label: `screenshots (${shots.length})`,
+    html: shots.map((s) => `<figure><figcaption>${esc(decodeURIComponent(s).slice(0, -4))}</figcaption><a href="${dir}${esc(s)}" target="_blank"><img src="${dir}${esc(s)}" alt="${esc(decodeURIComponent(s).slice(0, -4))}"></a></figure>`).join("") });
   $("files").innerHTML = files.length ? files.map((f) =>
     `<button data-path="${esc(f.path)}"><span class="dot ${f.verdict || ""}"></span>${esc(f.label)}</button>`).join("")
     : `<span class="meta">No files yet.</span>`;
@@ -346,7 +351,7 @@ async function openDrawer(job, prefer) {
   const show = (f) => {
     openFile = f.path;
     document.querySelectorAll("#files button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.path === f.path));
-    $("doc").innerHTML = md(f.text);
+    $("doc").innerHTML = f.html || md(f.text);
   };
   document.querySelectorAll("#files button").forEach((b) =>
     b.addEventListener("click", () => show(files.find((f) => f.path === b.dataset.path))));

@@ -19,6 +19,11 @@ You may be resumed for later rounds: re-read the files every round, they are the
 - Implement the spec, nothing outside its scope. Follow the conventions in the project file.
 - Write or update tests, in the project's own test framework, so each acceptance criterion is covered.
 - Run the targeted tests and linters from the project file on what you changed, run from the worktree root. Fix failures.
+- **Screenshots**, when the spec's UI surface is not `none`: start the app from the worktree as the project file's
+  `**Screenshots:**` entry says (if it has none, use the README), on a free port. For each affected page run
+  `python3 factory/screenshot.py <job-id> <page-name> <url>`, open the PNG with Read to check it shows the page and
+  not an error, then stop the server you started (only that one). Delete PNGs from earlier rounds for pages you no
+  longer capture. Use made-up data only: these are uploaded to the pull request. If you can't, say why in `build.md`.
 - Stage everything with `git -C factory/worktrees/<job-id> add -A`.
   **Never commit, push, merge or rebase.** The engineer commits.
 
@@ -30,6 +35,8 @@ You may be resumed for later rounds: re-read the files every round, they are the
 - `path/to/file.rb`: what and why
 ### Acceptance criteria
 - AC1: met by <code>; covered by `test/...:line`
+### Screenshots   (UI changes only)
+- `screenshots/about-page.png`: which page and state | NOT TAKEN: reason
 ### Commands run
 - `<command>` → <result: N runs, 0 failures / lint clean / NOT RUN: reason>
 ### Review responses   (round 2+)

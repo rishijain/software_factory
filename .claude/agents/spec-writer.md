@@ -24,7 +24,7 @@ One paragraph: what changes for which user, and why.
 Files and areas involved (real paths), and existing helpers/shared components/tests to reuse.
 
 ## Acceptance criteria
-- [ ] AC1: <observable behaviour, testable with a Minitest controller/model/integration test>
+- [ ] AC1: <observable behaviour, testable with a test in the project's own framework, or a named command>
 - [ ] AC2: ...
 
 ## UI surface

@@ -40,11 +40,11 @@ Keep exactly the structure and headings of `factory/projects/_template.md`, repl
 `**App:**`, `**Layout:**`, `**Front end:**`, `**Tests:**` (with the sh block), `**Conventions:**`
 (link to CLAUDE.md/AGENTS.md if present), `## Review focus` with the four `**Review focus: ...**`
 slots (security, code, UI, UX; write `none` for UI and UX on a backend-only repo), `## Human-review
-triggers` (infer from the domain: money, permissions, personal data, infrastructure, migrations).
+triggers` (infer from the domain: money, permissions, personal data, infrastructure, migrations). If a trigger covers a public interface, say whether it covers additions;
+unless a human wrote otherwise, write "any added, changed or removed public function, endpoint or command".
 Do not add a git policy: it lives in `factory/policy.md`.
 
-**Report** (your final message): the base branch (`git -C <path> symbolic-ref --short refs/remotes/origin/HEAD`, else the current branch), the `origin` GitHub `owner/repo` if there is one, and your list of unknowns.
-
-**Final message** (this is shown to the engineer): the detected base branch
-(`git symbolic-ref --short refs/remotes/origin/HEAD`, else the current branch), then a list of
-everything marked unknown or not verified. Nothing else.
+**Final message** (this is shown to the engineer), nothing else:
+- the base branch (`git -C <path> symbolic-ref --short refs/remotes/origin/HEAD`, else the current branch);
+- the `origin` GitHub `owner/repo`, or `none`;
+- everything marked unknown or not verified.

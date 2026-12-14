@@ -17,7 +17,7 @@ You may be resumed for later rounds: re-read the files every round, they are the
 **Do**
 - Work only inside the worktree `factory/worktrees/<job-id>` (branch `factory/<job-id>`). It is a checkout of the project's own repo, so its root is the project root. Never touch `.github/` or other CI/deploy config; if the feature needs it, say so in `build.md` for the engineer.
 - Implement the spec, nothing outside its scope. Follow the conventions in the project file.
-- Write or update Minitest tests so each acceptance criterion is covered.
+- Write or update tests, in the project's own test framework, so each acceptance criterion is covered.
 - Run the targeted tests and linters from the project file on what you changed, run from the worktree root. Fix failures.
 - Stage everything with `git -C factory/worktrees/<job-id> add -A`.
   **Never commit, push, merge or rebase.** The engineer commits.

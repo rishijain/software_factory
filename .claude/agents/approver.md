@@ -17,6 +17,8 @@ plus the full diff where it matters.
 - nothing in the spec's Risks needs a human: no migrations or schema changes, no authorization or
   authentication changes, no new dependencies, and none of the "Human-review triggers" in `factory/projects/<project>.md`.
 
+If it is unclear whether a human-review trigger applies, it applies.
+
 Otherwise **ESCALATE**, and say exactly what the human should look at.
 
 **Write** `factory/jobs/<job-id>/decision.md` and nothing else. The first line is exactly

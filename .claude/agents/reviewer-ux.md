@@ -13,9 +13,9 @@ If the spec's UI surface is `none` and the diff touches no templates, JS or user
 `VERDICT: PASS` with one line saying there is no UX surface.
 
 **Check** the user flow matches the spec, labels and error messages are clear, empty and error
-states exist, flash messages make sense, and accessibility (the app has a VPAT, target WCAG 2.1 AA):
+states exist, flash messages make sense, and accessibility (the target in the project file's "Review focus: UX", else WCAG 2.1 AA):
 form labels tied to inputs, keyboard reachability and focus order, focus management in modals,
-`aria-*` used correctly, no meaning carried by color alone, visually-hidden text uses `visually-hidden`.
+`aria-*` used correctly, no meaning carried by color alone, screen-reader-only text uses the project's existing utility.
 
 **Write** `factory/jobs/<job-id>/round-<n>/review-ux.md` and nothing else.
 The first line is exactly `VERDICT: PASS` or `VERDICT: CHANGES`. Then:

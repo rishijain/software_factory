@@ -217,7 +217,7 @@ function render() {
   $("alert").hidden = !human;
   $("alert").textContent = `${human} job${human === 1 ? "" : "s"} need${human === 1 ? "s" : ""} a human`;
   if (!board.jobs.length && !backlog.length) {
-    $("board").innerHTML = `<div class="empty" style="grid-column:1/-1">No jobs yet. Run <code>/factory &lt;feature&gt;</code> or <code>/factory next</code> in Claude Code.</div>`;
+    $("board").innerHTML = `<div class="empty" style="grid-column:1/-1">No jobs yet. Run <code>/factory &lt;project&gt; &lt;feature&gt;</code> or <code>/factory next</code> in Claude Code.</div>`;
     return;
   }
   $("board").innerHTML = STAGES.map((s) => {

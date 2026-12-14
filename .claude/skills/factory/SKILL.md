@@ -83,10 +83,10 @@ One-time setup for one project repo, or again to refresh it. Run it once per pro
 0. The first word is the project. It must be in `factory/projects.json` with an existing git repo at its `path`,
    and have `factory/projects/<project>.md` (and no `TEMPLATE:` line in it). If not, list the registered projects and stop.
    If it still contains `TEMPLATE:`, tell the user to run `/factory init <project>` and stop.
-1. **Create.** The id is the next 3-digit number after the highest folder in `factory/jobs/`, plus a
-   2-4 word kebab slug (`004-csv-export`). Job ids are numbered across all projects, so they are unique everywhere. Claim it with
-   `mkdir factory/jobs/<id>` (no `-p`). If that fails, or another folder now has the same number,
-   remove the folder you made (if any) and try the next number. Then create the worktree:
+1. **Create.** Pick a 2-4 word kebab slug (`csv-export`) and run `sh factory/claim-id.sh <slug>`. It claims the
+   next number atomically, creates `factory/jobs/<id>` and prints the id (`004-csv-export`). Always use the id it
+   prints; never number or create a job folder yourself. Job ids are numbered across all projects, so they are
+   unique within this factory home. Then create the worktree:
    `git -C <path> worktree add -b factory/<id> <home>/factory/worktrees/<id> <base_branch>` (`<path>` and `<base_branch>` from
    `factory/projects.json`, `<home>` the absolute path of the factory home).
    Write the job's `job.json`: `project`, `repo`, `source`, `branch: "factory/<id>"`, `stage: "spec"`, `round: 0`, `round_limit: max_rounds`, all reviews `pending`.

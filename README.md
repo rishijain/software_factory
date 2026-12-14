@@ -13,6 +13,7 @@ factory/
   projects.json           registry: name -> { path, github owner/repo, base_branch }
   projects/<project>.md   per-project facts: stack, verified commands, conventions, review focus
   config.json  backlog.md  jobs/<id>/job.json  dashboard.html
+  claim-id.sh  ids/<nnn>  claims job numbers, so parallel sessions never share one
   worktrees/<id>/         (gitignored) a checkout of the project repo on branch factory/<id>
 ~/projects/<project>/     your repos, wherever they are; only referenced by absolute path
 ```

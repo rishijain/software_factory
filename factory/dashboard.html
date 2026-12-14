@@ -32,7 +32,7 @@
   .alert { margin-left: auto; background: var(--human-bg); color: var(--human); border: 1px solid var(--human);
            padding: 4px 10px; border-radius: 999px; font-weight: 600; font-size: 12.5px; }
 
-  .board { display: grid; grid-template-columns: repeat(7, minmax(200px, 1fr)); gap: 12px;
+  .board { display: grid; grid-template-columns: repeat(8, minmax(200px, 1fr)); gap: 12px;
            padding: 0 24px 24px; overflow-x: auto; }
   .col { min-width: 0; }
   .col h2 { font-size: 11.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted);
@@ -55,6 +55,17 @@
   .card.human { border: 1.5px solid var(--human); }
   .card.human .note { color: var(--human); font-weight: 500; }
   .card.ready { border-left: 3px solid var(--ready); }
+  .card.human, .card.ready, .card[data-id] { cursor: default; }
+  .card-open { display: block; width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .actions button, .next button { font: inherit; font-size: 12px; font-weight: 600; padding: 4px 9px; border-radius: 6px; cursor: pointer;
+                    border: 1px solid var(--line); background: var(--bg); color: var(--ink); }
+  .actions button.go { background: var(--pass-bg); border-color: var(--pass); color: var(--pass); }
+  .actions button.no { border-color: var(--human); color: var(--human); }
+  .pr { display: inline-block; margin-top: 8px; font-weight: 600; color: var(--ready); }
+  .held { font-size: 11px; font-weight: 700; color: var(--muted); text-transform: uppercase; }
+  .next { margin-top: 10px; }
+  .next pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; margin: 0 0 6px; font-size: 12px; }
   .card.ghost { background: transparent; box-shadow: none; border-style: dashed; cursor: default; color: var(--muted); }
   .working { font-size: 12px; color: var(--accent); display: flex; align-items: center; gap: 6px; }
   .working::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: pulse 1.2s infinite; }
@@ -121,6 +132,7 @@
     <button class="close" id="close" aria-label="Close">×</button>
     <h3 id="d-title"></h3>
     <div class="meta mono" id="d-meta"></div>
+    <div class="next" id="next" hidden></div>
     <div class="files" id="files"></div>
   </div>
   <div class="doc" id="doc"></div>
@@ -134,8 +146,9 @@ const STAGES = [
   { key: "build", label: "Build", who: "sonnet" },
   { key: "review", label: "Review", who: "4 in parallel" },
   { key: "approval", label: "Approver", who: "sonnet" },
-  { key: "needs-human", label: "Needs human", who: "/factory approve" },
-  { key: "ready", label: "Ready to merge", who: "engineer" }
+  { key: "needs-human", label: "Needs human", who: "you" },
+  { key: "ready", label: "Ready to merge", who: "engineer" },
+  { key: "rejected", label: "Rejected", who: "you" }
 ];
 const REVIEWERS = [["security", "sec"], ["ux", "ux"], ["ui", "ui"], ["code", "code"]];
 const $ = (id) => document.getElementById(id);
@@ -158,7 +171,8 @@ async function loadBoard() {
   }));
   const found = jobs.filter(Boolean);
   const updated = found.map((j) => j.updated).filter(Boolean).sort((x, y) => new Date(x) - new Date(y)).pop();
-  return { ...JSON.parse(config), updated, jobs: found };
+  const runs = await get("api/runs").then(JSON.parse).catch(() => ({}));
+  return { ...JSON.parse(config), updated, jobs: found, runs };
 }
 
 async function poll() {
@@ -174,7 +188,7 @@ async function poll() {
     const want = openJob || decodeURIComponent(location.hash.slice(1));
     if (want) { const j = board.jobs.find((x) => x.id === want); if (j) openDrawer(j, openFile); }
   } catch (e) {
-    $("status").innerHTML = `<span class="live off"></span>can't read the factory files. Run <code>python3 -m http.server</code> in factory/`;
+    $("status").innerHTML = `<span class="live off"></span>can't read the factory files. Run <code>python3 factory/dashboard.py</code>`;
   }
 }
 
@@ -191,14 +205,78 @@ function card(job) {
   let html = rounds.map((r, i) => `<div class="round"><span class="r mono">R${i + 1}</span>${chips(r)}</div>`).join("");
   if (showCurrent) html += `<div class="round"><span class="r mono">R${job.round}</span>${chips(job.reviews, job.stage === "review")}</div>`;
   const working = { spec: "writing spec…", build: `building round ${job.round}…`, review: "reviewing…", approval: "deciding…" }[job.stage];
+  const run = (board.runs || {})[job.id];
   const cls = job.stage === "needs-human" ? "human" : job.stage === "ready" ? "ready" : "";
-  return `<button class="card ${cls}" data-id="${esc(job.id)}">
+  return `<div class="card ${cls}" data-id="${esc(job.id)}">
+    <button class="card-open">
     <div class="id mono">${job.project ? `<span class="proj">${esc(job.project)}</span>` : ""}${esc(job.id)}${job.round ? ` · round ${job.round}/${job.round_limit ?? board.max_rounds}` : ""}</div>
     <div class="title">${esc(job.title || job.feature)}</div>
     ${working ? `<div class="working">${working}</div>` : ""}
+    ${run === "starting" ? `<div class="working">starting rework…</div>` : ""}
     ${html}
+    ${job.hold ? `<div class="held">on hold</div>` : ""}
     ${job.note ? `<div class="note">${esc(job.note)}</div>` : ""}
-  </button>`;
+    </button>
+    ${run === "failed" ? `<div class="note">The rework didn't start. Open this card and read "rework run".</div>` : ""}
+    ${/^https:\/\/github\.com\//.test(job.pr_url || "") ? `<a class="pr" href="${esc(job.pr_url)}" target="_blank" rel="noopener">Pull request #${esc(job.pr_url.split("/").pop())}</a>` : ""}
+    ${job.pr_error ? `<div class="note">PR not opened: ${esc(job.pr_error)}</div>` : ""}
+    ${run === "starting" ? "" : actions(job)}
+  </div>`;
+}
+
+function actions(job) {
+  const b = (act, label, cls = "") => `<button class="${cls}" data-act="${act}">${label}</button>`;
+  let inner = "";
+  if (job.stage === "needs-human")
+    inner = b("approve", "Approve", "go") + b("rework", "Request changes") +
+      (job.hold ? b("resume", "Take off hold") : b("hold", "Hold")) + b("reject", "Reject", "no");
+  else if (job.stage === "ready")
+    inner = (job.pr_error ? b("pr", "Retry PR", "go") : "") + b("steps", job.pr_url ? "After merge" : "Commit commands");
+  else if (job.stage === "rejected") inner = b("steps", "Cleanup commands");
+  return inner ? `<div class="actions">${inner}</div>` : "";
+}
+
+// ---- decisions (need dashboard.py; the plain file server can only show) ----
+const CONFIRM = {
+  approve: (j) => `Approve ${j.id}?\n\nIt moves to Ready to merge. Nothing is committed.`,
+  reject: (j) => `Reject ${j.id}?\n\nIt moves to Rejected. The worktree is kept until you remove it.`
+};
+
+async function act(job, action) {
+  if (action === "steps") return openDrawer(job);
+  let note;
+  if (action === "rework") {
+    note = (prompt(`What should change in ${job.id}?\n\nOK starts a Claude Code run now.`) || "").trim();
+    if (!note) return;
+  }
+  if (CONFIRM[action] && !confirm(CONFIRM[action](job))) return;
+  const r = await fetch(`api/jobs/${encodeURIComponent(job.id)}/${action}`, {
+    method: "POST", headers: { "X-Factory": "dashboard" }, body: note ? JSON.stringify({ note }) : undefined }).catch(() => null);
+  if (!r || !r.ok) {
+    const why = r && (await r.json().catch(() => ({}))).error;
+    return alert(why || "That didn't work. Start the dashboard with: python3 factory/dashboard.py");
+  }
+  const updated = await r.json();
+  seen[job.id] = updated;
+  await poll();
+  if (action === "approve" || action === "reject") openDrawer(updated);
+}
+
+async function showNext(job, label, text) {
+  if (openJob !== job.id) await openDrawer(job);
+  const box = $("next");
+  box.hidden = false;
+  box.innerHTML = `<div class="meta">${esc(label)}</div><pre>${esc(text)}</pre><button type="button">Copy</button>`;
+  const button = box.querySelector("button");
+  button.onclick = () => navigator.clipboard.writeText(text).then(() => (button.textContent = "Copied"));
+}
+
+async function loadSteps(job) {
+  if (job.stage !== "ready" && job.stage !== "rejected") return;
+  try {
+    const { commands } = JSON.parse(await get(`api/jobs/${encodeURIComponent(job.id)}/next-steps`));
+    if (openJob === job.id) showNext(job, job.stage === "ready" ? "Next, run:" : "To clean up, run:", commands);
+  } catch (e) {}
 }
 
 function projectsOf() {
@@ -230,8 +308,11 @@ function render() {
       <h2><span>${s.label} <span class="who">· ${s.who}</span></span><span class="n">${n}</span></h2>
       <div class="lane">${body}</div></section>`;
   }).join("");
-  document.querySelectorAll(".card[data-id]").forEach((el) =>
-    el.addEventListener("click", () => openDrawer(board.jobs.find((j) => j.id === el.dataset.id))));
+  document.querySelectorAll(".card[data-id]").forEach((el) => {
+    const find = () => board.jobs.find((j) => j.id === el.dataset.id);
+    el.querySelector(".card-open").addEventListener("click", () => openDrawer(find()));
+    el.querySelectorAll("[data-act]").forEach((b) => b.addEventListener("click", () => act(find(), b.dataset.act)));
+  });
 }
 
 // ---- drawer ----
@@ -239,12 +320,14 @@ function fileList(job) {
   const f = [["spec.md", "spec"], ["build.md", "build"]];
   for (let r = 1; r <= (job.round || 0); r++)
     for (const [k] of REVIEWERS) f.push([`round-${r}/review-${k}.md`, `R${r} ${k}`]);
-  f.push(["rework.md", "rework"], ["decision.md", "decision"]);
+  f.push(["rework.md", "rework"], ["rework-run.log", "rework run"], ["decision.md", "decision"]);
   return f;
 }
 
+let nextKey = "";
 async function openDrawer(job, prefer) {
   openJob = job.id;
+  if (nextKey !== `${job.id}:${job.stage}`) { nextKey = `${job.id}:${job.stage}`; $("next").hidden = true; loadSteps(job); }
   history.replaceState(null, "", "#" + job.id);
   $("d-title").textContent = job.title || job.feature;
   $("d-meta").textContent = `${job.id} · ${job.branch} · ${job.stage}`;
@@ -272,7 +355,7 @@ async function openDrawer(job, prefer) {
   $("drawer").setAttribute("aria-hidden", "false");
 }
 function closeDrawer() {
-  openJob = null; openFile = null;
+  openJob = null; openFile = null; nextKey = "";
   history.replaceState(null, "", location.pathname);
   $("drawer").classList.remove("open"); $("scrim").classList.remove("open");
   $("drawer").setAttribute("aria-hidden", "true");

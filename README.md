@@ -28,11 +28,14 @@ Open Claude Code in this repo. For each project, once:
 `- [ ] [<project>] <feature>` lines to `factory/backlog.md` and run `/factory next`.
 
 Jobs from different projects can run in parallel sessions. Job ids are global; the branch is `factory/<id>`
-in the project's repo. The engineer commits, pushes (to the project's own `origin`) and opens the PR.
+in the project's repo. If the project's `origin` is on GitHub, a ready job is committed, pushed and opened as a PR automatically
+(`factory/open_pr.py`, needs a signed-in `gh`); otherwise the engineer does it. The engineer merges.
 Agents never edit `.github/`; each project keeps its own CI.
 
-Dashboard: `cd factory && python3 -m http.server 8765`, open http://localhost:8765/dashboard.html
-(filter by project in the header).
+Dashboard: `python3 factory/dashboard.py [port]`, open http://localhost:8765/dashboard.html
+(filter by project in the header). Cards waiting for a human have Approve, Request changes, Hold and Reject.
+Request changes starts a headless Claude Code run (`claude -p`, auto permission mode) of `/factory rework`;
+its final report is in `factory/jobs/<id>/rework-run.log`.
 
 ## Toward GitHub
 Each `job.json` records `repo` and `source` (`local` now, `github` + issue number later), so intake can

@@ -5,8 +5,12 @@
   (path in `factory/projects.json`) on branch `factory/<job-id>`.
 - Agents **never commit, push, merge, rebase or open PRs.** The builder stages its work with
   `git add -A` so reviewers can read it with `git -C <wt> diff --cached`.
-- The engineer commits, pushes and opens the PR into the base branch (the project's `base_branch` in `factory/projects.json`).
-  Nothing is ever merged into the base branch by the factory.
+- Once a job is `ready`, `factory/open_pr.py` (run by the orchestrator or the dashboard, not by an agent)
+  commits, pushes and opens the PR into the project's `base_branch`, only if its `origin` is on GitHub.
+  Otherwise the engineer commits and pushes.
+- If a job already has commits (it was reworked after its PR), review the whole change:
+  `git -C <wt> diff --cached --merge-base <base_branch>` (`origin/<base_branch>` for a GitHub project).
+- Nothing is ever merged into the base branch by the factory. The engineer merges.
 
 **Scope (non-negotiable):** a job belongs to one project, and its worktree is a checkout of that
 project's own repo. Agents never touch `.github/` or other CI/deploy config, and never touch anything

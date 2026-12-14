@@ -30,7 +30,7 @@ feature ─► spec-writer ─► builder ─► security · ux · ui · code �
 | `review`     | `reviewer-security`, `reviewer-ux`, `reviewer-ui`, `reviewer-code` (all sonnet) | `jobs/<id>/round-<n>/review-<kind>.md` |
 | `approval`   | `approver` (sonnet)                                         | `jobs/<id>/decision.md`                  |
 | `needs-human`| nobody: wait for `/factory approve` or `/factory rework`   |                                          |
-| `ready`      | nobody: the engineer commits, pushes, opens the PR        |                                          |
+| `ready`      | `open_pr.py` if on GitHub; else the engineer               |                                          |
 
 All paths below are relative to the repo root. Read `factory/policy.md` once: it holds the git
 policy (agents never commit, push or merge) and the scope rule (a worktree is the project's
@@ -89,6 +89,8 @@ One-time setup for one project repo, or again to refresh it. Run it once per pro
    unique within this factory home. Then create the worktree:
    `git -C <path> worktree add -b factory/<id> <home>/factory/worktrees/<id> <base_branch>` (`<path>` and `<base_branch>` from
    `factory/projects.json`, `<home>` the absolute path of the factory home).
+   If the project's `origin` is on GitHub, first run `git -C <path> fetch origin <base_branch>` and
+   branch from `origin/<base_branch>` (add `--no-track`), so merged PRs are included.
    Write the job's `job.json`: `project`, `repo`, `source`, `branch: "factory/<id>"`, `stage: "spec"`, `round: 0`, `round_limit: max_rounds`, all reviews `pending`.
 2. **Spec.** Spawn `spec-writer`: "Job `<id>`, project `<project>`. Write `factory/jobs/<id>/spec.md`." When it returns,
    check that spec.md exists (if not, set `needs-human` with a note and stop).
@@ -113,7 +115,10 @@ One-time setup for one project repo, or again to refresh it. Run it once per pro
    - All `PASS`: `stage: "approval"`, spawn `approver`: "Job `<id>`, project `<project>`. Write `factory/jobs/<id>/decision.md`."
 7. **Decide.** Read the first line of decision.md. `APPROVE`: `stage: "ready"`, `decision: "APPROVE"`.
    `ESCALATE`: `stage: "needs-human"`, `decision: "ESCALATE"`, note from its "For the human" section.
-8. **Report** in 3-5 lines: the stage, the verdicts per round, and for `ready` the engineer hand-off:
+8. **Pull request.** When the job's stage is `ready`, run `python3 factory/open_pr.py <id>` as the last thing
+   you do to the job. It commits, pushes and opens the PR if the project's `origin` is on GitHub, and saves
+   `pr_url` in `job.json` (keep that field). Otherwise it does nothing and the job stays `ready`. Never merge.
+9. **Report** in 3-5 lines: the stage, the verdicts per round, and for `ready` the PR link, or with no PR the engineer hand-off:
    ```sh
    git -C factory/worktrees/<id> commit -m "<commit message from decision.md>"
    git -C factory/worktrees/<id> push -u origin factory/<id>   # then open a PR into <base_branch>
@@ -129,7 +134,7 @@ note to the user. If no usable unchecked line remains, say so.
 
 ### `/factory approve <job-id>`
 Only for a job in `needs-human`. Set `stage: "ready"`, `decision: "APPROVE (human)"`, note
-"approved by human", and print the hand-off from step 8. You do not commit or merge: the engineer does.
+"approved by human", then do steps 8 and 9. You never merge: the engineer does.
 
 ### `/factory rework <job-id> <note>`
 For a job in `needs-human` or `ready`. Append the note under a dated `## <date>` heading in
@@ -139,5 +144,9 @@ For a job in `needs-human` or `ready`. Append the note under a dated `## <date>`
 `factory/jobs/<id>/round-<n-1>/`. Append `## Round <n>` to build.md." Then continue at step 4.
 
 ## Dashboard
-`cd factory && python3 -m http.server 8765`, then open http://localhost:8765/dashboard.html.
+`python3 factory/dashboard.py` (add a port number if 8765 is taken), then open http://localhost:8765/dashboard.html.
+On a `needs-human` job the user can approve, hold or reject there; that edits `job.json` directly
+(`stage: "ready"`, `"hold": true`, or `stage: "rejected"`). Read `job.json` again before you act on such a job.
+A `rejected` job is finished: don't resume it.
+Request changes there runs `/factory rework <job-id> <note>` in a headless session of its own.
 Tell the user this the first time you run in a session.

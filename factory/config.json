@@ -1,3 +1,4 @@
 {
-  "max_rounds": 2
+  "max_rounds": 2,
+  "max_ci_fixes": 2
 }

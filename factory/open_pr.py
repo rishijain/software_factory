@@ -71,6 +71,9 @@ def open_pr(root, job_id):
     """Returns the PR url, or None when there is nothing to do."""
     folder = os.path.join(root, "jobs", job_id)
     path = os.path.join(folder, "job.json")
+    # Checked before locking, so a held pr.lock always means a PR is being opened or updated.
+    if not github_repo(project_of(root, json.loads(read(path)))["path"]):
+        return None
     with open(os.path.join(folder, "pr.lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)  # the factory and the dashboard may both get here
         job = json.loads(read(path))
@@ -79,8 +82,6 @@ def open_pr(root, job_id):
         project = project_of(root, job)
         repo, base = project["path"], project.get("base_branch", "main")
         slug = github_repo(repo)
-        if not slug:
-            return None
         try:
             worktree = os.path.join(os.path.dirname(root), "factory", "worktrees", job_id)
             branch = f"factory/{job_id}"
@@ -91,6 +92,15 @@ def open_pr(root, job_id):
             if committed:
                 run(["git", "commit", "-q", "-m", title], worktree)
             run(["git", "push", "-q", "-u", "origin", branch], worktree)
+            if committed:  # the last CI result was for the old commit
+                try:
+                    with open(os.path.join(folder, "ci.json"), encoding="utf-8") as f:
+                        old = json.load(f)
+                    old.pop("state", None)
+                    with open(os.path.join(folder, "ci.json"), "w", encoding="utf-8") as f:
+                        json.dump(old, f, indent=2)
+                except (OSError, ValueError):
+                    pass
             url = run(["gh", "pr", "list", "--repo", slug, "--head", branch, "--state", "open",
                        "--json", "url", "--jq", ".[0].url // \"\""], worktree)
             if url and committed and attach:

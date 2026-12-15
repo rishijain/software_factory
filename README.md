@@ -39,6 +39,8 @@ Dashboard: `python3 factory/dashboard.py [port]`, open http://localhost:8765/das
 (filter by project in the header). Cards waiting for a human have Approve, Request changes, Hold and Reject.
 Request changes starts a headless Claude Code run (`claude -p`, auto permission mode) of `/factory rework`;
 its final report is in `factory/jobs/<id>/rework-run.log`.
+While it runs, the dashboard also checks CI on each open PR. A failed GitHub Actions run starts a rework from the
+failed logs, at most `max_ci_fixes` times in a row (`config.json`). Other CI services only show pass or fail.
 
 ## Toward GitHub
 Each `job.json` records `repo` and `source` (`local` now, `github` + issue number later), so intake can

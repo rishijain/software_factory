@@ -120,6 +120,10 @@
   .pr { display: block; text-align: center; margin-top: 10px; font-weight: 650; font-size: 12.5px; color: var(--accent); text-decoration: none;
         border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line)); border-radius: 8px; padding: 5px; }
   .pr:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+  .ci { display: block; margin-top: 8px; font-size: 12px; font-weight: 650; color: var(--muted); overflow-wrap: anywhere; }
+  .ci.pass { color: var(--pass); }
+  .ci.fail { color: var(--human); }
+  .ci.pending, .ci.cancel { color: var(--human); }
   .held { display: inline-block; margin-top: 8px; font-size: 10.5px; font-weight: 700; color: var(--muted); border: 1px solid var(--line);
           border-radius: 999px; padding: 0 8px; text-transform: uppercase; letter-spacing: .05em; }
 
@@ -248,7 +252,8 @@ async function loadBoard() {
   const found = jobs.filter(Boolean);
   const updated = found.map((j) => j.updated).filter(Boolean).sort((x, y) => new Date(x) - new Date(y)).pop();
   const runs = await get("api/runs").then(JSON.parse).catch(() => ({}));
-  return { ...JSON.parse(config), updated, jobs: found, runs };
+  const ci = await get("api/ci").then(JSON.parse).catch(() => ({}));
+  return { ...JSON.parse(config), updated, jobs: found, runs, ci };
 }
 
 async function poll() {
@@ -276,6 +281,19 @@ function chips(reviews, live) {
   }).join("");
 }
 
+// What CI means for merging. Nothing to show before a PR exists, or when the PR has no CI.
+function ciLabel(job) {
+  const ci = (board.ci || {})[job.id];
+  if (!job.pr_url || (ci && ci.pr_state && ci.pr_state !== "OPEN")) return "";
+  if (job.stage === "ready" && (!ci || !ci.state) && !(ci && ci.pr_created)) return `<span class="ci pending">⏳ Checking CI · don't merge yet</span>`;
+  if (!ci || !ci.state) return "";
+  if (!["ready", "needs-human"].includes(job.stage))
+    return ci.state === "fail" ? `<span class="ci fail">✕ CI failed · being fixed · don't merge</span>` : "";
+  const text = { pending: "⏳ Waiting for CI · don't merge yet", pass: "✓ CI passed · OK to merge", cancel: "CI cancelled · don't merge yet",
+                 fail: `✕ CI failed: ${(ci.failed || []).join(", ")} · don't merge` }[ci.state];
+  return text ? `<span class="ci ${esc(ci.state)}">${esc(text)}</span>` : "";
+}
+
 function card(job) {
   const rounds = [...(job.history || [])];
   const showCurrent = job.round > rounds.length && (job.stage !== "build" || Object.values(job.reviews || {}).some((v) => v !== "pending"));
@@ -292,16 +310,23 @@ function card(job) {
     <span class="title">${esc(job.title || job.feature)}</span>
     ${working ? `<span class="working">${working}</span>` : ""}
     ${run === "starting" ? `<span class="working">starting rework…</span>` : ""}
+    ${run === "pr" ? `<span class="working">${job.pr_url ? "updating" : "creating"} pull request…</span>` : ""}
     ${html}
+    ${ciLabel(job)}
     ${job.hold ? `<span class="held">on hold</span>` : ""}
     ${job.note ? `<span class="note">${esc(job.note)}</span>` : ""}
     <span class="foot"><span>${rounds_of}</span><span>${ago(job.updated)}</span></span>
     </button>
-    ${/^https:\/\/github\.com\//.test(job.pr_url || "") ? `<a class="pr" href="${esc(job.pr_url)}" target="_blank" rel="noopener">Pull request #${esc(job.pr_url.split("/").pop())} ↗</a>` : ""}
-    ${job.pr_error ? `<span class="note">PR not opened: ${esc(job.pr_error)}</span>` : ""}
+    ${/^https:\/\/github\.com\//.test(job.pr_url || "") ? `<a class="pr" href="${esc(job.pr_url)}" target="_blank" rel="noopener">Pull request #${esc(job.pr_url.split("/").pop())} ↗${prAge(job)}</a>` : ""}
+    ${job.pr_error && run !== "pr" ? `<span class="note">PR not opened: ${esc(job.pr_error)}</span>` : ""}
     ${run === "failed" ? `<span class="note">The rework didn't start. Open this card and read "rework run".</span>` : ""}
-    ${run === "starting" ? "" : actions(job)}
+    ${run === "starting" || run === "pr" ? "" : actions(job)}
   </div>`;
+}
+
+function prAge(job) {
+  const created = ((board.ci || {})[job.id] || {}).pr_created;
+  return created ? ` · opened ${ago(created)}` : "";
 }
 
 function actions(job) {
@@ -413,7 +438,7 @@ function fileList(job) {
   const f = [["spec.md", "spec"], ["build.md", "build"]];
   for (let r = 1; r <= (job.round || 0); r++)
     for (const [k] of REVIEWERS) f.push([`round-${r}/review-${k}.md`, `R${r} ${k}`]);
-  f.push(["rework.md", "rework"], ["rework-run.log", "rework run"], ["decision.md", "decision"]);
+  f.push(["ci-failure.md", "CI failure"], ["rework.md", "rework"], ["rework-run.log", "rework run"], ["decision.md", "decision"]);
   return f;
 }
 

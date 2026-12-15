@@ -6,17 +6,19 @@ usage: python3 factory/dashboard.py [port]     (default 8765, this machine only)
 Approve, hold, resume and reject only edit that job's job.json. Request changes starts
 Claude Code in the background to run `/factory rework`; its final report (or error) goes to
 jobs/<id>/rework-run.log. A job that is ready and has a GitHub origin gets a pull request
-(open_pr.py). Nothing here merges.
+(open_pr.py). Its CI is then checked every 30 seconds (ci.py); a failure with a readable log
+starts a rework by itself. Nothing here merges.
 """
-import datetime, json, os, re, shlex, shutil, subprocess, sys, threading, time
+import datetime, fcntl, json, os, re, shlex, shutil, subprocess, sys, threading, time
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
-from open_pr import open_pr
+import ci
+from open_pr import open_pr, project_of
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 JOB_ID = re.compile(r"^\d{3,}-[A-Za-z0-9-]+$")
-RUNS = {}  # job id -> (claude process, the job's round when it started)
+RUNS = {}  # job id -> (claude process, the job's (round, stage) when it started)
 LOCK = threading.Lock()  # one decision at a time, so a double click can't start two runs
 
 
@@ -32,24 +34,37 @@ def job_path(root, job_id, *parts):
     return os.path.join(root, "jobs", job_id, *parts)
 
 
+def opening_pr(root, job_id):
+    """True while open_pr.py, run from here or by the factory, holds the job's lock."""
+    try:
+        with open(job_path(root, job_id, "pr.lock")) as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
 def run_states(root):
-    """Reworks that haven't taken hold: "starting", or "failed" if claude quit without starting a round."""
-    states = {}
-    for job_id, (process, round_before) in list(RUNS.items()):
+    """Background work by job: "pr" while its PR is being opened or updated. For a rework that
+    hasn't taken hold, "starting", or "failed" if claude quit without starting a round."""
+    states = {job_id: "pr" for job_id in os.listdir(os.path.join(root, "jobs")) if opening_pr(root, job_id)}
+    for job_id, (process, before) in list(RUNS.items()):
         try:
             job = json.loads(read(job_path(root, job_id, "job.json")))
         except ValueError:
             continue  # being rewritten; the next poll will see it
-        if job.get("round") == round_before and job.get("stage") == "needs-human":
+        if (job.get("round"), job.get("stage")) == before:
             states[job_id] = "starting" if process.poll() is None else "failed"
     return states
 
 
-def rework(root, job_id, note):
+def rework(root, job_id, note, stages=("needs-human",)):
     """Start `/factory rework` in a new headless Claude Code session."""
     job = json.loads(read(job_path(root, job_id, "job.json")))
     note = " ".join(str(note).split())
-    if job.get("stage") != "needs-human":
+    if job.get("stage") not in stages:
         raise ValueError(f"{job_id} is not waiting for a human (stage: {job.get('stage')})")
     if run_states(root).get(job_id) == "starting":
         raise ValueError(f"a rework of {job_id} is already starting")
@@ -65,7 +80,7 @@ def rework(root, job_id, note):
             [claude, "-p", f"/factory rework {job_id} {note}", "--permission-mode", "auto"],
             cwd=os.path.dirname(root), env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
             start_new_session=True)  # Ctrl+C on the dashboard leaves the run going
-    RUNS[job_id] = (process, job.get("round"))
+    RUNS[job_id] = (process, (job.get("round"), job.get("stage")))
     return job
 
 
@@ -85,11 +100,15 @@ def decide(root, job_id, action):
         job["hold"] = action == "hold"
     else:
         raise ValueError("unknown action")
+    save_job(path, job)
+    return job
+
+
+def save_job(path, job):
     job["updated"] = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
     with open(path + ".tmp", "w", encoding="utf-8") as f:
         json.dump(job, f, indent=2)
     os.replace(path + ".tmp", path)
-    return job
 
 
 def try_pr(root, job_id):
@@ -111,6 +130,44 @@ def watch_ready(root):
             if job.get("stage") == "ready" and not job.get("pr_url") and not job.get("pr_error"):
                 try_pr(root, job_id)
         time.sleep(5)
+
+
+def check_ci(root, job_id):
+    """Read CI for a ready job's PR. A failure with a log goes back to rework, up to max_ci_fixes times in a row."""
+    path, folder = job_path(root, job_id, "job.json"), job_path(root, job_id)
+    job = json.loads(read(path))
+    if job.get("stage") != "ready" or not job.get("pr_url") or ci.load(folder).get("pr_state") in ("MERGED", "CLOSED"):
+        return
+    result = ci.check(folder, job["pr_url"], project_of(root, job)["path"])
+    if not result["report"]:
+        return
+    limit = json.loads(read(os.path.join(root, "config.json"))).get("max_ci_fixes", 2)
+    with LOCK:
+        job = json.loads(read(path))
+        if job.get("stage") != "ready" or run_states(root).get(job_id) in ("starting", "pr"):
+            return
+        state = ci.load(folder)
+        if state.get("fixes", 0) >= limit:
+            job.update(stage="needs-human", note=f"CI still fails after {limit} automatic fixes")
+            save_job(path, job)
+        else:
+            rework(root, job_id, f"CI failed on the pull request. Find the cause in factory/jobs/{job_id}/ci-failure.md "
+                                 "and fix it.", stages=("ready",))
+            state["fixes"] = state.get("fixes", 0) + 1
+        state["fix_sha"] = result["sha"]
+        ci.save(folder, state)
+
+
+def watch_ci(root):
+    while True:
+        for job_id in os.listdir(os.path.join(root, "jobs")):
+            if not JOB_ID.match(job_id):
+                continue
+            try:
+                check_ci(root, job_id)
+            except (RuntimeError, ValueError, KeyError, OSError, subprocess.TimeoutExpired) as e:
+                print(f"{job_id}: CI not checked: {e}", file=sys.stderr)
+        time.sleep(30)
 
 
 def commit_message(root, job):
@@ -180,6 +237,9 @@ class Handler(SimpleHTTPRequestHandler):
             return super().do_GET()
         if self.path == "/api/runs":
             return self.reply(200, run_states(self.directory))
+        if self.path == "/api/ci":
+            jobs = os.path.join(self.directory, "jobs")
+            return self.reply(200, {job_id: ci.load(os.path.join(jobs, job_id)) for job_id in os.listdir(jobs)})
         match = self.api(r"^/api/jobs/([^/]+)/next-steps$")
         if match:
             try:
@@ -221,6 +281,7 @@ if __name__ == "__main__":
     server = ThreadingHTTPServer(("127.0.0.1", port), partial(Handler, directory=HERE))
     print(f"Dashboard: http://localhost:{port}/dashboard.html")
     threading.Thread(target=watch_ready, args=(HERE,), daemon=True).start()
+    threading.Thread(target=watch_ci, args=(HERE,), daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

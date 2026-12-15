@@ -149,4 +149,6 @@ On a `needs-human` job the user can approve, hold or reject there; that edits `j
 (`stage: "ready"`, `"hold": true`, or `stage: "rejected"`). Read `job.json` again before you act on such a job.
 A `rejected` job is finished: don't resume it.
 Request changes there runs `/factory rework <job-id> <note>` in a headless session of its own.
+It also checks CI on each ready job's PR. A failure is saved to `jobs/<id>/ci-failure.md` and starts the same
+rework, at most `max_ci_fixes` times in a row, then the job goes to `needs-human`. `ci.json` is its own file: don't edit it.
 Tell the user this the first time you run in a session.

@@ -6,25 +6,14 @@
 <title>Software Factory</title>
 <style>
   :root {
-    --bg: #eef0f6; --panel: #ffffff; --raised: #f7f8fc; --ink: #161a2b; --muted: #636b83; --line: #e1e4ee;
-    --pass: #0f8a5f; --pass-bg: #e0f5ec; --chg: #a95a05; --chg-bg: #fdeed3;
-    --pend: #a3a9bd; --human: #c2410c; --human-bg: #fff1e8; --ready: #0b7a55; --accent: #5b4bea;
-    --shadow: 0 1px 2px rgba(22,26,43,.05), 0 4px 14px rgba(22,26,43,.07);
-    --lift: 0 2px 4px rgba(22,26,43,.06), 0 12px 28px rgba(22,26,43,.13);
-    --glow: radial-gradient(900px 380px at 8% -10%, rgba(99,102,241,.16), transparent 70%),
-            radial-gradient(800px 340px at 92% -10%, rgba(236,72,153,.10), transparent 70%);
-    color-scheme: light dark;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #0b0d16; --panel: #151927; --raised: #1c2133; --ink: #eceefa; --muted: #969db8; --line: #272d42;
-      --pass: #4ade9b; --pass-bg: #10301f; --chg: #fbbf4d; --chg-bg: #38290b;
-      --pend: #555d78; --human: #ff9a57; --human-bg: #2d1a10; --ready: #4ade9b; --accent: #9b8cff;
-      --shadow: 0 1px 2px rgba(0,0,0,.35);
-      --lift: 0 10px 30px rgba(0,0,0,.45);
-      --glow: radial-gradient(900px 380px at 8% -10%, rgba(99,102,241,.22), transparent 70%),
-              radial-gradient(800px 340px at 92% -10%, rgba(236,72,153,.13), transparent 70%);
-    }
+    --bg: #f3f2ee; --panel: #ffffff; --raised: #f9f8f5; --ink: #1c1b18; --muted: #67645c; --line: #e4e2da;
+    --pass: #0f7a4f; --pass-bg: #e0f3e8; --chg: #a14f05; --chg-bg: #fdead3;
+    --pend: #aeaba2; --human: #c2410c; --human-bg: #fff0e6; --ready: #0f7a4f;
+    --brand: #f5c518; --on-brand: #1c1b18; --accent: #7a5a00;
+    --shadow: 0 1px 2px rgba(28,27,24,.05), 0 4px 14px rgba(28,27,24,.07);
+    --lift: 0 2px 4px rgba(28,27,24,.06), 0 12px 28px rgba(28,27,24,.13);
+    --glow: radial-gradient(900px 380px at 8% -10%, rgba(245,197,24,.16), transparent 70%);
+    color-scheme: light;
   }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
@@ -35,8 +24,8 @@
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
   header { display: flex; align-items: center; gap: 14px; padding: 20px 24px 14px; flex-wrap: wrap; }
-  .logo { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; color: #fff; flex: none;
-          background: linear-gradient(135deg, #6366f1, #a855f7 55%, #ec4899); box-shadow: 0 6px 18px rgba(139,92,246,.35); }
+  .logo { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; color: var(--on-brand); flex: none;
+          background: var(--brand); box-shadow: 0 6px 18px rgba(245,197,24,.28); }
   .logo svg { width: 22px; height: 22px; }
   header h1 { margin: 0; font-size: 19px; font-weight: 700; letter-spacing: -.02em; line-height: 1.2; }
   .meta { color: var(--muted); font-size: 12.5px; display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
@@ -47,8 +36,8 @@
   .tools label { font-size: 12.5px; color: var(--muted); }
   #proj { font-size: 13px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 9px;
           padding: 6px 10px; margin-left: 4px; }
-  .alert { background: linear-gradient(135deg, #f97316, #e11d48); color: #fff; border: 0; padding: 7px 14px; border-radius: 999px;
-           font-weight: 700; font-size: 12.5px; box-shadow: 0 6px 16px rgba(225,29,72,.3); }
+  .alert { background: #c2410c; color: #fff; border: 0; padding: 7px 14px; border-radius: 999px;
+           font-weight: 700; font-size: 12.5px; box-shadow: 0 6px 16px rgba(194,65,12,.3); }
 
   .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; padding: 0 24px 18px; }
   .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 12px 16px; box-shadow: var(--shadow);
@@ -60,14 +49,14 @@
 
   .board { display: grid; grid-template-columns: var(--cols, repeat(8, minmax(178px, 1fr))); gap: 10px;
            padding: 0 24px 24px; overflow-x: auto; align-items: stretch; }
-  .col { min-width: 0; display: flex; flex-direction: column; --c: #8b93ad; }
-  .col[data-stage="spec"] { --c: #0ea5e9; } .col[data-stage="build"] { --c: #6366f1; }
-  .col[data-stage="review"] { --c: #a855f7; } .col[data-stage="approval"] { --c: #ec4899; }
-  .col[data-stage="needs-human"] { --c: #f97316; } .col[data-stage="ready"] { --c: #10b981; }
-  .col[data-stage="rejected"] { --c: #f43f5e; }
+  .col { min-width: 0; display: flex; flex-direction: column; --c: #8f8c83; --t: var(--muted); }
+  .col[data-stage="spec"] { --c: #3b93c9; --t: #1b6794; } .col[data-stage="build"] { --c: #2563eb; --t: #1d4ed8; }
+  .col[data-stage="review"] { --c: #eab308; --t: #7a5a00; } .col[data-stage="approval"] { --c: #0d9488; --t: #0f6f68; }
+  .col[data-stage="needs-human"] { --c: #ea580c; --t: #b83d0a; } .col[data-stage="ready"] { --c: #16a34a; --t: #137338; }
+  .col[data-stage="rejected"] { --c: #dc2626; --t: #b91c1c; }
   .col h2 { margin: 0 0 8px; display: flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 700; padding: 0 2px 8px;
             border-bottom: 3px solid color-mix(in srgb, var(--c) 75%, transparent); min-height: 44px; }
-  .col h2 svg { width: 16px; height: 16px; color: var(--c); flex: none; }
+  .col h2 svg { width: 16px; height: 16px; color: var(--t); flex: none; }
   .col h2 .label { display: block; min-width: 0; line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .col h2 .who { display: block; font-weight: 400; font-size: 11px; color: var(--muted); }
   .col h2 .n { margin-left: auto; background: color-mix(in srgb, var(--c) 16%, var(--panel)); color: var(--ink); border-radius: 999px;
@@ -85,15 +74,14 @@
   .card-open { display: block; width: 100%; padding: 0; border: 0; background: none; color: inherit; text-align: left; cursor: pointer; }
   .top-row { display: flex; align-items: center; gap: 6px; justify-content: space-between; }
   .proj { font-size: 11px; padding: 2px 8px; border-radius: 999px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-          background: hsl(var(--h) 75% 50% / .15); color: hsl(var(--h) 65% 38%); }
-  @media (prefers-color-scheme: dark) { .proj { color: hsl(var(--h) 85% 76%); } }
+          background: hsl(var(--h) 75% 50% / .15); color: hsl(var(--h) 70% 28%); }
   .num { color: var(--muted); white-space: nowrap; }
   .card .title { display: block; font-weight: 650; font-size: 14px; line-height: 1.35; margin: 8px 0; letter-spacing: -.005em; }
   .card .note { display: block; font-size: 12px; color: var(--muted); margin-top: 8px; background: var(--raised); border-radius: 8px; padding: 7px 9px; }
   .card.human .note { background: var(--human-bg); color: var(--human); font-weight: 500; }
   .foot { display: flex; justify-content: space-between; gap: 6px; margin-top: 8px; font-size: 11.5px; color: var(--muted); }
   .card.ghost { background: transparent; box-shadow: none; border-style: dashed; color: var(--muted); font-size: 12.5px; }
-  .working { font-size: 12px; font-weight: 600; color: var(--c); display: block; margin-bottom: 8px; }
+  .working { font-size: 12px; font-weight: 600; color: var(--t); display: block; margin-bottom: 8px; }
   .working::after { content: ""; display: block; height: 3px; border-radius: 3px; margin-top: 5px;
                     background: linear-gradient(90deg, transparent, var(--c), transparent) 0 0 / 50% 100% no-repeat, color-mix(in srgb, var(--c) 18%, transparent);
                     animation: run 1.5s linear infinite; }
@@ -130,7 +118,7 @@
   .empty-board { color: var(--muted); padding: 60px 24px; text-align: center; grid-column: 1 / -1; }
 
   /* drawer */
-  .scrim { position: fixed; inset: 0; background: rgba(8,10,20,.45); backdrop-filter: blur(3px); opacity: 0; pointer-events: none; transition: opacity .15s; }
+  .scrim { position: fixed; inset: 0; background: rgba(12,12,11,.45); backdrop-filter: blur(3px); opacity: 0; pointer-events: none; transition: opacity .15s; }
   .scrim.open { opacity: 1; pointer-events: auto; }
   aside { position: fixed; top: 0; right: 0; height: 100%; width: min(760px, 100%); background: var(--panel);
           border-left: 1px solid var(--line); transform: translateX(100%); visibility: hidden; display: flex; flex-direction: column;
@@ -141,7 +129,7 @@
   aside .close { float: right; width: 32px; height: 32px; border-radius: 9px; border: 1px solid var(--line); background: var(--panel);
                  font-size: 20px; color: var(--muted); cursor: pointer; line-height: 1; margin-left: 10px; }
   .next { margin-top: 12px; }
-  .next pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #10131f; color: #e7e9f5; border-radius: 10px; padding: 12px 14px; margin: 6px 0; font-size: 12px; }
+  .next pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #171719; color: #ecebe6; border-radius: 10px; padding: 12px 14px; margin: 6px 0; font-size: 12px; }
   .files { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
   .files button { font-size: 12px; font-weight: 550; border: 1px solid var(--line); background: var(--panel); color: var(--ink);
                   border-radius: 999px; padding: 4px 11px; cursor: pointer; display: inline-flex; gap: 6px; align-items: center; }
@@ -223,7 +211,7 @@ const ICONS = {
   rejected: '<circle cx="12" cy="12" r="9"/><path d="m6 6 12 12"/>'
 };
 // one colour per project, in name order, so neighbours never match
-const HUES = [225, 165, 320, 30, 275, 95];
+const HUES = [205, 160, 45, 15, 95, 185];
 const hue = (name) => HUES[Math.max(0, projectsOf().indexOf(name)) % HUES.length];
 function ago(iso) {
   const mins = Math.floor((Date.now() - new Date(iso)) / 60000);
@@ -418,10 +406,10 @@ function render() {
     `<div class="stat ${lit && n ? "lit" : ""}" style="--c:${color}"><b>${n}</b><span>${label}<small>${hint}</small></span></div>`;
   const count = (...stages) => shown.filter((j) => stages.includes(j.stage)).length;
   $("stats").innerHTML =
-    tile(count("spec", "build", "review", "approval"), "In progress", "agents working", "#8b5cf6") +
-    tile(count("needs-human"), "Waiting on you", "approve or send back", "#f97316", true) +
-    tile(count("ready"), "Ready to merge", `${shown.filter((j) => j.stage === "ready" && j.pr_url).length} with a pull request`, "#10b981") +
-    tile(backlog.filter(backlogOf).length, "In the backlog", "run /factory next", "#8b93ad");
+    tile(count("spec", "build", "review", "approval"), "In progress", "agents working", "var(--accent)") +
+    tile(count("needs-human"), "Waiting on you", "approve or send back", "#ea580c", true) +
+    tile(count("ready"), "Ready to merge", `${shown.filter((j) => j.stage === "ready" && j.pr_url).length} with a pull request`, "#16a34a") +
+    tile(backlog.filter(backlogOf).length, "In the backlog", "run /factory next", "var(--muted)");
   const human = board.jobs.filter((j) => visible(j) && j.stage === "needs-human").length;
   $("alert").hidden = !human;
   $("alert").textContent = `${human} job${human === 1 ? "" : "s"} need${human === 1 ? "s" : ""} a human`;

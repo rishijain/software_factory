@@ -5,6 +5,62 @@ A Claude Code loop that works across separate project repos: feature → spec �
 This repo is the **home**. It holds the agents, the policy and the job state, but none of the project code.
 Each project stays its own git repo (history intact); the factory registers it and works in git worktrees of it.
 
+## How it works
+
+### Main pipeline
+```
+ /factory <project> <feature>        or  /factory next (reads backlog.md)
+                │
+                ▼
+   ORCHESTRATOR (your Claude session, following SKILL.md)
+   claims a job id, creates a git worktree on branch factory/<id>
+                │
+                ▼
+         ┌─────────────┐
+         │ spec-writer │ ──► spec.md (acceptance criteria, risks)
+         └──────┬──────┘
+                ▼
+         ┌─────────────┐
+   ┌───► │   builder   │ ──► code + tests (staged only), build.md, screenshots
+   │     └──────┬──────┘
+   │            ▼
+   │   ┌──────────┬──────┬──────┬──────┐
+   │   │ security │  UX  │  UI  │ code │   4 reviewers in parallel
+   │   └────┬─────┴──┬───┴──┬───┴──┬───┘
+   │        └────────┴──┬───┴──────┘
+   │              wait for all four
+   │                    │
+   │   any CHANGES      │       all PASS
+   └──── rounds left ───┤──────────────┐
+                        │              ▼
+              no rounds │         ┌──────────┐
+                   left │         │ approver │ ──► decision.md
+                        │         └────┬─────┘
+                        │     ESCALATE │ APPROVE
+                        ▼              │    │
+                   needs-human ◄───────┘    ▼
+                                          ready
+```
+
+### After the job is ready
+```
+  ready ──► open_pr.py: commit, push, open PR  (GitHub origin only)
+                │
+                ▼
+     dashboard, while running, checks CI every 30s (ci.py)
+                │
+        ┌───────┴─────────┐
+      passes             fails (GitHub Actions log readable)
+        │                 │
+        ▼                 ▼
+    you merge      headless `claude -p "/factory rework"` ──► builder ──► reviews
+                   (after 2 automatic fixes ──► needs-human)
+
+  needs-human ──► you: Approve ──► ready
+                       Request changes ──► rework
+                       Hold / Reject
+```
+
 ## Layout
 ```
 .claude/ (agents, skill)

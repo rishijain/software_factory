@@ -5,6 +5,9 @@ usage: python3 factory/open_pr.py <job-id>
 
 Screenshots in jobs/<id>/screenshots/ are attached to the pull request.
 Does nothing unless the job's stage is "ready" and the project's origin is on github.com.
+A job in a track (a parent task's subtask) is handled by track.finish(): it is committed, and
+pushed at once; the track has one pull request, opened after its first subtask.
+
 Safe to run again: it reuses the open PR and pushes any newly staged changes to it.
 The result is saved in job.json as "pr_url", or "pr_error" if it failed.
 """
@@ -71,6 +74,9 @@ def open_pr(root, job_id):
     """Returns the PR url, or None when there is nothing to do."""
     folder = os.path.join(root, "jobs", job_id)
     path = os.path.join(folder, "job.json")
+    if json.loads(read(path)).get("track"):
+        import track  # it imports from this file
+        return track.finish(root, job_id)
     # Checked before locking, so a held pr.lock always means a PR is being opened or updated.
     if not github_repo(project_of(root, json.loads(read(path)))["path"]):
         return None
@@ -132,6 +138,6 @@ if __name__ == "__main__":
     if len(sys.argv) != 2 or not os.path.isfile(os.path.join(HERE, "jobs", sys.argv[1], "job.json")):
         sys.exit("usage: python3 factory/open_pr.py <job-id>")
     try:
-        print(open_pr(HERE, sys.argv[1]) or "no PR: the job isn't ready, or the project has no GitHub origin")
+        print(open_pr(HERE, sys.argv[1]) or "no PR: see the job's note; it isn't ready, its track isn't done, or there is no GitHub origin")
     except RuntimeError as e:
         sys.exit(f"PR not opened: {e}")

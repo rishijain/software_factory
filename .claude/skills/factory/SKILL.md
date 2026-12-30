@@ -11,7 +11,9 @@ Other sessions may be running other jobs at the same time, in the same project o
 don't stop or wait for them.
 This factory is a home that holds no project code. Each project is its own git repo, registered in
 `factory/projects.json` (`path`, `github`, `base_branch`); its facts are in `factory/projects/<project>.md`.
-Every job belongs to exactly one project. Jobs run in worktrees of the project's repo.
+Every job belongs to exactly one project. Jobs run in worktrees of the project's repo: one each, except
+that the subtasks of one parent task in the backlog share a **track** (one worktree and branch).
+`<wt>` below is the job's `worktree` in its `job.json`.
 You never do an agent's work yourself (don't write specs, code or reviews, and don't read diffs).
 Agents get their context from files. Your prompts give them only the job id, the project, the round, and paths.
 
@@ -97,7 +99,7 @@ One-time setup for one project repo, or again to refresh it. Run it once per pro
 3. **Build.** Set `stage: "build"`, `round: 1`. Spawn `builder` with the name `builder-<id>`
    (if your Agent tool has no name field, put `builder-<id>` in the description and store the
    returned agent id in the job's `builder` field). Prompt: "Job `<id>`, project `<project>`, round 1.
-   Worktree `factory/worktrees/<id>`." When it returns, check that `build.md` has a `## Round 1` section.
+   Worktree `<wt>`." When it returns, check that `build.md` has a `## Round 1` section.
 4. **Review.** Set `stage: "review"`, all reviews `pending`, create `factory/jobs/<id>/round-<n>/`.
    Spawn the four reviewers **in one message** so they run in parallel. Prompt: "Job `<id>`, project
    `<project>`, round `<n>`. Write your review in `factory/jobs/<id>/round-<n>/`."
@@ -119,6 +121,8 @@ One-time setup for one project repo, or again to refresh it. Run it once per pro
    you do to the job. It commits, pushes and opens the PR if the project's `origin` is on GitHub, and saves
    `pr_url` in `job.json` (keep that field). Otherwise it does nothing and the job stays `ready`. Never merge.
 9. **Report** in 3-5 lines: the stage, the verdicts per round, and for `ready` the PR link, or with no PR the engineer hand-off:
+   For a job with a `track` there is no hand-off: report its `note` from `job.json`, and the track's PR link
+   if it has one. Otherwise:
    ```sh
    git -C factory/worktrees/<id> commit -m "<commit message from decision.md>"
    git -C factory/worktrees/<id> push -u origin factory/<id>   # then open a PR into <base_branch>
@@ -126,18 +130,26 @@ One-time setup for one project repo, or again to refresh it. Run it once per pro
    ```
 
 ### `/factory next`
-Take the first `- [ ] [<project>] <feature>` line in `factory/backlog.md` (the local intake; GitHub issues will be another source later) and run it as
-`/factory <project> <feature>`. As soon as the id is claimed, mark the line `- [x] … → <id>`, editing
-only that line (never rewrite the file). If another session marked it first, remove your empty job
-folder and take the next line. A line without a `[<project>]` prefix is skipped, with a
-note to the user. If no usable unchecked line remains, say so.
+The backlog (`factory/backlog.md`) is the local intake; GitHub issues will be another source later. A
+top-level line `- [ ] [<project>] <title>` is a job. If it has checkbox lines indented under it, it is a
+parent: each subtask is a job, and they share a track.
+
+Run `python3 factory/track.py next`. Never claim, number or mark backlog lines yourself. It picks the first
+item that can start, creates the job folder, `job.json` and worktree, marks the backlog, and prints
+`{"job": …, "skipped": […]}`. Tell the user every `skipped` entry. If `job` is null, stop. Otherwise continue
+with **step 2** of the new-job flow, using the job's `id` and `project` (step 1 is already done).
+
+A track takes one subtask at a time and is skipped while one is unfinished. When a subtask is `ready`,
+step 8 commits and pushes it. The first one opens a draft PR for the parent, later ones are added to it,
+and it is marked ready after the last.
 
 ### `/factory approve <job-id>`
 Only for a job in `needs-human`. Set `stage: "ready"`, `decision: "APPROVE (human)"`, note
 "approved by human", then do steps 8 and 9. You never merge: the engineer does.
 
 ### `/factory rework <job-id> <note>`
-For a job in `needs-human` or `ready`. Append the note under a dated `## <date>` heading in
+For a job in `needs-human` or `ready`. First run `python3 factory/track.py reopen <job-id>`; if it
+fails, report why and stop (a track's worktree takes one job at a time). Then append the note under a dated `## <date>` heading in
 `factory/jobs/<id>/rework.md`. Move `reviews` into `history`, `round += 1`,
 `round_limit = round + max_rounds - 1`, `stage: "build"`, `decision: null`. Resume or respawn
 `builder-<id>`: "Round `<n>`, project `<project>`. Read `factory/jobs/<id>/rework.md` and the reviews in

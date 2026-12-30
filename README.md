@@ -61,6 +61,22 @@ Each project stays its own git repo (history intact); the factory registers it a
                        Hold / Reject
 ```
 
+## Related tasks (tracks)
+Unrelated tasks each get a worktree, a branch and a PR. To keep related ones together, indent them under
+a parent in `factory/backlog.md`:
+```
+- [ ] [app] Checkout
+  - [ ] add cart page
+  - [ ] add payment form
+- [ ] [app] fix login typo
+```
+`/factory next` runs the subtasks one at a time on `factory/checkout`. Each has its own spec and reviews,
+and is committed there when ready. A GitHub project pushes it straight away, so finished work isn't only on
+your machine: the first subtask opens a draft PR for the parent, later ones are added to it, and it is
+marked ready for review after the last. Don't merge it before then.
+A subtask that needs a human holds its track; other items carry on. If you reject one, run the dashboard's
+cleanup command to set its changes aside. Put work added after the merge under a new parent.
+
 ## Layout
 ```
 .claude/ (agents, skill)
@@ -69,6 +85,7 @@ factory/
   projects.json           registry: name -> { path, github owner/repo, base_branch }
   projects/<project>.md   per-project facts: stack, verified commands, conventions, review focus
   config.json  backlog.md  jobs/<id>/job.json  dashboard.html
+  track.py                backlog intake, and the shared branch for a parent's subtasks
   claim-id.sh  ids/<nnn>  claims job numbers, so parallel sessions never share one
   worktrees/<id>/         (gitignored) a checkout of the project repo on branch factory/<id>
 ~/projects/<project>/     your repos, wherever they are; only referenced by absolute path

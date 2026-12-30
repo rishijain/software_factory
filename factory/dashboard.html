@@ -261,7 +261,7 @@ async function poll() {
     const next = await loadBoard();
     const text = JSON.stringify(next);
     const bl = await get("backlog.md").catch(() => "");
-    const items = bl.split("\n").filter((l) => /^\s*- \[ \]/.test(l)).map((l) => l.replace(/^\s*- \[ \]\s*/, ""));
+    const items = backlogItems(bl);
     $("status").innerHTML = `<span class="live"></span>live · ${next.updated ? "updated " + new Date(next.updated).toLocaleTimeString() : "no runs yet"}`;
     const minute = Math.floor(Date.now() / 60000);
     if (minute === lastMinute && text === lastText && items.join("|") === backlog.join("|")) return;
@@ -272,6 +272,21 @@ async function poll() {
   } catch (e) {
     $("status").innerHTML = `<span class="live off"></span>can't read the factory files. Run <code>python3 factory/dashboard.py</code>`;
   }
+}
+
+// Unchecked work. A subtask is shown with its parent's project and title; the parent itself is not work.
+function backlogItems(text) {
+  const items = [];
+  let parent = null;
+  const flush = () => { if (parent && !parent.subs && parent.open) items.push(parent.text); };
+  for (const line of text.split("\n")) {
+    const m = line.match(/^(\s*)- \[([ xX])\] (.*)$/);
+    if (m && !m[1]) { flush(); parent = { text: m[3].replace(/\s*→ track \S+\s*$/, ""), open: m[2] === " ", subs: 0 }; }
+    else if (m && parent) { parent.subs++; if (m[2] === " ") items.push(`${parent.text} › ${m[3]}`); }
+    else if (line.trim() && !/^\s/.test(line)) { flush(); parent = null; }
+  }
+  flush();
+  return items;
 }
 
 function chips(reviews, live) {
@@ -291,6 +306,7 @@ function ciLabel(job) {
     return ci.state === "fail" ? `<span class="ci fail">✕ CI failed · being fixed · don't merge</span>` : "";
   const text = { pending: "⏳ Waiting for CI · don't merge yet", pass: "✓ CI passed · OK to merge", cancel: "CI cancelled · don't merge yet",
                  fail: `✕ CI failed: ${(ci.failed || []).join(", ")} · don't merge` }[ci.state];
+  if (job.pr_waiting && ci.state === "pass") return `<span class="ci pending">✓ CI passed · more subtasks to come, don't merge yet</span>`;
   return text ? `<span class="ci ${esc(ci.state)}">${esc(text)}</span>` : "";
 }
 
@@ -308,6 +324,7 @@ function card(job) {
     <button class="card-open" title="${esc(job.id)}">
     <span class="top-row">${job.project ? `<span class="proj" style="--h:${hue(job.project)}">${esc(job.project)}</span>` : "<span></span>"}<span class="num mono">#${esc(num)}</span></span>
     <span class="title">${esc(job.title || job.feature)}</span>
+    ${job.track ? `<span class="note">${esc(job.parent)} · branch ${esc(job.branch)}</span>` : ""}
     ${working ? `<span class="working">${working}</span>` : ""}
     ${run === "starting" ? `<span class="working">starting rework…</span>` : ""}
     ${run === "pr" ? `<span class="working">${job.pr_url ? "updating" : "creating"} pull request…</span>` : ""}
@@ -343,8 +360,8 @@ function actions(job) {
 
 // ---- decisions (need dashboard.py; the plain file server can only show) ----
 const CONFIRM = {
-  approve: (j) => `Approve ${j.id}?\n\nIt moves to Ready to merge. Nothing is committed.`,
-  reject: (j) => `Reject ${j.id}?\n\nIt moves to Rejected. The worktree is kept until you remove it.`
+  approve: (j) => `Approve ${j.id}?\n\nIt moves to Ready to merge. ${j.track ? "It is then committed to its track's branch." : "Nothing is committed."}`,
+  reject: (j) => `Reject ${j.id}?\n\nIt moves to Rejected. ${j.track ? "Its track waits until you set its changes aside (see Cleanup commands)." : "The worktree is kept until you remove it."}`
 };
 
 async function act(job, action) {

@@ -14,6 +14,7 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 import ci
+import track
 from open_pr import open_pr, project_of
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -74,6 +75,10 @@ def rework(root, job_id, note, stages=("needs-human",)):
     if not claude:
         raise ValueError("can't find the claude command on the PATH of the dashboard server")
     env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")}
+    if job.get("track"):
+        other = track.holder(root, job["track"], but=job_id)
+        if other:
+            raise ValueError(f"track {job['track']} is busy with {other['id']}; rework {job_id} after it")
     with open(job_path(root, job_id, "rework-run.log"), "w") as log:
         # An argument list, not a shell, so the note is only ever text.
         process = subprocess.Popen(
@@ -127,7 +132,9 @@ def watch_ready(root):
                 job = json.loads(read(job_path(root, job_id, "job.json")))
             except ValueError:
                 continue
-            if job.get("stage") == "ready" and not job.get("pr_url") and not job.get("pr_error"):
+            # pr_waiting: a draft track PR, to be marked ready even if its last subtask was rejected
+            waiting = not job.get("pr_url") or job.get("pr_waiting")
+            if job.get("stage") == "ready" and waiting and not job.get("pr_error"):
                 try_pr(root, job_id)
         time.sleep(5)
 
@@ -146,6 +153,8 @@ def check_ci(root, job_id):
         job = json.loads(read(path))
         if job.get("stage") != "ready" or run_states(root).get(job_id) in ("starting", "pr"):
             return
+        if job.get("track") and track.holder(root, job["track"], but=job_id):
+            return  # the worktree is in use; a later poll finds the same failure
         state = ci.load(folder)
         if state.get("fixes", 0) >= limit:
             job.update(stage="needs-human", note=f"CI still fails after {limit} automatic fixes")
@@ -187,6 +196,21 @@ def next_steps(root, job_id):
     repo, base = project["path"], project.get("base_branch", "main")
     worktree = os.path.join(os.path.dirname(root), "factory", "worktrees", job_id)
     q = shlex.quote
+    name = job.get("track")
+    if name:
+        worktree = track.worktree_of(root, name)
+    if name and job.get("stage") == "rejected":
+        steps = ["# sets this subtask's changes aside (recoverable with git stash), so the track can continue",
+                 f"git -C {q(worktree)} stash push -u -m {q('rejected ' + job_id)}"]
+        if job.get("commits"):
+            steps.append(f"# its earlier commits stay on factory/{name}: {' '.join(c[:9] for c in job['commits'])}")
+        return "\n".join(steps)
+    if name:
+        if job.get("stage") != "rejected" and track.remaining(root, name):
+            return f"# more subtasks are still to come on factory/{name}; don't merge or clean up yet"
+        owner = track.pr_job(root, name)
+        if owner:
+            job = dict(job, pr_url=owner["pr_url"])
     if job.get("stage") == "rejected":
         return "\n".join([
             "# throws the job's changes away",
@@ -198,15 +222,16 @@ def next_steps(root, job_id):
                           f"git -C {q(repo)} worktree remove {q(worktree)}",
                           f"git -C {q(repo)} pull --ff-only"])
     remotes = subprocess.run(["git", "-C", repo, "remote"], capture_output=True, text=True).stdout.split()
-    steps = [f"git -C {q(worktree)} commit -m {q(commit_message(root, job))}"]
+    branch = f"factory/{name or job_id}"
+    steps = [] if name else [f"git -C {q(worktree)} commit -m {q(commit_message(root, job))}"]
     if "origin" in remotes:
-        steps += [f"git -C {q(worktree)} push -u origin factory/{job_id}",
+        steps += [f"git -C {q(worktree)} push -u origin {branch}",
                   f"# open a PR into {base}; after it merges:",
                   f"git -C {q(repo)} worktree remove {q(worktree)}"]
     else:
         steps += [f"git -C {q(repo)} worktree remove {q(worktree)}",
                   f"# no origin remote, so merge locally (with {base} checked out)",
-                  f"git -C {q(repo)} merge factory/{job_id}"]
+                  f"git -C {q(repo)} merge {branch}"]
     return "\n".join(steps)
 
 

@@ -54,10 +54,15 @@ python3.12 factory/orchestrator init <project> [path]
 and approve the project on the dashboard.
 
 ## Use
+Once, from this repo, make `orchestrator` a command (`~/.local/bin` must be on your `PATH`):
 ```sh
-python3.12 factory/orchestrator start          # in the background, on your subscription
-python3.12 factory/orchestrator status
-python3.12 factory/orchestrator stop
+ln -s "$PWD/bin/orchestrator" ~/.local/bin/orchestrator
+```
+Then, from any folder:
+```sh
+orchestrator start          # in the background, on your subscription
+orchestrator status
+orchestrator stop
 ```
 Then add lines to the queue (below) and watch the dashboard at http://localhost:8765. To try the
 program without Claude or Docker, `start --fake` commits a made-up file to a `factory/` branch of the project.

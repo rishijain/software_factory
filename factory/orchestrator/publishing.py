@@ -10,6 +10,7 @@ import tempfile
 import threading
 from pathlib import Path
 
+import approvals
 import gitcmd
 import github as hub
 import guards
@@ -218,6 +219,9 @@ class Publisher:
         else:
             body = (f"Factory job `{job['id']}` ({job.get('decision') or 'ready'}).\n\n"
                     f"## Request\n{job.get('feature', '')}\n\n## Review notes\n{self._why(job)}\n")
+        approved = approvals.Approvals(self.home).record(job["project"])
+        if approved and approved["not_run"]:
+            body += f"\n## Tests not run (they need a real key)\n{red_list(approved['not_run'])}"
         if job.get("base_red"):
             body += f"\n## Already failing on the base branch\n{red_list(job['base_red'])}"
         return self.github.create(repo, facts.get("base_branch", "main"), job["branch"], title, body, shots)

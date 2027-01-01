@@ -172,7 +172,9 @@ class SbxSandboxes:
         self.records = home / "sandboxes"  # a file for each that may exist, written before it is made
 
     def create(self, clone, job):
-        declaration = declarations.load(self.home, job["project"])
+        approved, project = job.get("declaration"), job["project"]
+        declaration = (declarations.load(self.home, project) if approved is None
+                       else declarations.parse(approved, f"projects/{project}.toml"))
         name = f"factory-job-{job['id'].split('-')[0]}-{secrets.token_hex(4)}"
         self.records.mkdir(exist_ok=True)
         (self.records / name).touch()

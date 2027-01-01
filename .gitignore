@@ -11,6 +11,7 @@ factory/paused
 __pycache__/
 factory/bases.json
 factory/sandboxes/
+factory/approvals/
 factory/gave-up
 factory/last-crash
 factory/unclean

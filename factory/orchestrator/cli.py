@@ -8,12 +8,14 @@ import time
 from pathlib import Path
 
 import agents
+import approvals
 import dashboard
 import fakes
 import github
 import host
 import jobs
 import limits
+import onboarding
 import publishing
 import sandboxes
 import sbx
@@ -28,10 +30,12 @@ log = logging.getLogger("orchestrator")
 WATCH_SECONDS = 30  # how often published work is checked for a merge
 
 
-def build_runner(home, agents, sandboxes, templates=None, github=None):
+def build_runner(home, agents, sandboxes, templates=None, github=None, approve=False):
+    """`approve`: projects need the engineer's approval, as they do whenever agents are real."""
     loaded = settings.load(home)
-    return jobs.Runner(home, loaded, source.QueueSource(home), agents, sandboxes,
-                       publishing.Publisher(home, github), templates=templates,
+    publisher = publishing.Publisher(home, github)
+    return jobs.Runner(home, loaded, source.QueueSource(home), agents, sandboxes, publisher, templates=templates,
+                       approvals=approvals.Approvals(home, publisher) if approve else None,
                        limits=getattr(agents, "limits", None) or limits.Limits(home, loaded))
 
 
@@ -44,7 +48,7 @@ def real_runner(home):
     loaded = settings.load(home)
     return build_runner(home, agents.RealAgents(home, loaded),
                         sandboxes.SbxSandboxes(home, sbx.Sbx(), loaded.sandbox_memory),
-                        templates=build_templates(home), github=github.GitHub())
+                        templates=build_templates(home), github=github.GitHub(), approve=True)
 
 
 def refusal(home, commands):
@@ -84,6 +88,44 @@ def build(home, project):
     return 0
 
 
+def init(home, project, path):
+    """Register a project and have the scout, in a sandbox, propose what the engineer then approves."""
+    why = refusal(home, sbx.Sbx())
+    if why:
+        print(why)
+        return 1
+    runner = real_runner(home)
+    waiting = runner.limits.waiting()
+    if waiting:
+        print(f"Wait until {limits.clock(waiting[1])}: {waiting[0]}")
+        return 1
+    print(f"the scout is reading {project}; this can take a while (longer the first time, as the base image "
+          "is built)", flush=True)
+    try:
+        found = onboarding.propose(home, project, path, runner.agents, runner.sandboxes, runner.publisher,
+                                   runner.approvals, base_template=runner.templates.base)
+    except limits.LimitReached:
+        print("a usage or spending limit was reached: run it again after it resets")
+        return 1
+    except Exception as error:
+        print(f"failed: {error}")
+        return 1
+    proposal = runner.approvals.proposal(project)
+    facts = found["facts"]
+    print(f"wrote factory/projects/{project}.md and {project}.toml")
+    print(f"base branch: {facts['base_branch']}; GitHub: {facts.get('github') or 'none'}")
+    for title, lines in (("unknown, for you to fill in", found["unknowns"]),
+                         ("tests not run, as they need a real key", found["not_run"]),
+                         ("what CI exposes", proposal["exposure"])):
+        if lines:
+            print(f"{title}:\n" + "".join(f"  {line}\n" for line in lines), end="")
+    if proposal["lapsed"]:
+        where = dashboard.url(runner.settings.dashboard_port)
+        print(f"approve it on the dashboard ({where}; `start` the orchestrator if it isn't running). "
+              "Its commands are verified after that.")
+    return 0
+
+
 def watch(runner):
     while True:
         try:
@@ -103,7 +145,8 @@ def serve(home, fake):
         port = runner.settings.dashboard_port
         try:
             runner.recover(crashed)  # before the dashboard, which takes decisions
-            dashboard.serve(home, port, runner.running, runner.decide, runner.pause)
+            dashboard.serve(home, port, runner.running, runner.decide, runner.pause, runner.approvals,
+                            runner.approve)
             log.info("started%s; dashboard at %s", ", with fake agents and sandboxes" if fake else "",
                      dashboard.url(port))
             threading.Thread(target=watch, args=(runner,), daemon=True).start()
@@ -144,6 +187,11 @@ def status(home):
             print(f"  not started: {line}  ({why})")
     for project, base in jobs.red_bases(home).items():
         print(f"  red base: {project}  ({', '.join(base['checks'])})")
+    approved = approvals.Approvals(home)
+    for project in approved.projects():
+        lapsed = approved.lapsed(project)
+        if lapsed:
+            print(f"  needs your approval on the dashboard: {project}  ({dashboard.LAPSED[lapsed]})")
     for project, template in templates.states(home).items():
         if template.get("status") == "failed":
             print(f"  held: {project}  ({template.get('note')}; log: {home / 'templates' / f'{project}.log'})")
@@ -151,19 +199,22 @@ def status(home):
 
 def main(argv):
     parser = argparse.ArgumentParser(prog="orchestrator")
-    parser.add_argument("command", choices=("start", "stop", "status", "run", "work", "build"))
-    parser.add_argument("project", nargs="?", help="for `build`: the project whose template to build")
+    parser.add_argument("command", choices=("start", "stop", "status", "run", "work", "build", "init"))
+    parser.add_argument("project", nargs="?", help="for `init` and `build`: the project")
+    parser.add_argument("path", nargs="?", type=Path, help="for `init`: the project's repository")
     parser.add_argument("--home", type=Path, default=Path(__file__).resolve().parents[1],
                         help="the factory folder (default: the one holding this program)")
     parser.add_argument("--fake", action="store_true",
                         help="use fake agents and sandboxes; they commit made-up files to factory/ branches")
     args = parser.parse_args(argv)
     home = args.home.resolve()
-    if (args.command == "build") != bool(args.project):
-        parser.error("`build` takes a project, and only `build` does")
+    if (args.command in ("build", "init")) != bool(args.project) or args.path and args.command != "init":
+        parser.error("`build` and `init` take a project, only `init` a path, and other commands neither")
     try:
         if args.command == "build":
             return build(home, args.project)
+        if args.command == "init":
+            return init(home, args.project, args.path)
         if args.command == "work":  # what `run` starts, and starts again after a crash
             serve(home, args.fake)
         elif args.command in ("start", "run"):

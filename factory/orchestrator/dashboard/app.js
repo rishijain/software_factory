@@ -6,7 +6,7 @@ const COLUMNS = [
 ];
 const OPTIONAL = ["merged", "closed", "rejected"];
 const $ = (id) => document.getElementById(id);
-let state = null, last = "", openId = null, openFile = null, openLog = null;
+let state = null, last = "", openId = null, openFile = null, openLog = null, openProject = null;
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -64,9 +64,69 @@ function redCard(base) {
   return card;
 }
 
+function projectCard(project) {
+  const card = el("div", `card template ${project.status}`);
+  const titles = {approval: "needs your approval", verifying: "setting up", unverified: "check its setup"};
+  const review = el("button", "", project.status === "approval" ? "Review" : "Details");
+  review.type = "button";
+  review.addEventListener("click", () => showProject(project.project));
+  card.append(el("strong", "", `${project.project}: ${titles[project.status]}`), el("span", "note", project.note), review);
+  return card;
+}
+
+async function showProject(project) {
+  openId = openFile = openLog = null;
+  openProject = project;
+  clearDecision();
+  $("d-title").textContent = `${project}: project approval`;
+  for (const id of ["d-meta", "d-note"]) $(id).textContent = "";
+  $("d-pr").hidden = true;
+  $("d-next").hidden = true;
+  $("d-files").replaceChildren();
+  $("d-doc").textContent = "Reading…";
+  if (!$("details").open) $("details").showModal();
+  const response = await fetch(`/api/projects/${project}`).catch(() => null);
+  if (openProject !== project) return;
+  if (!response || !response.ok) {
+    $("d-doc").textContent = "Could not read the project.";
+    return;
+  }
+  const found = await response.json();
+  const part = (title, text) => text ? `== ${title} ==\n${text.trimEnd()}\n\n` : "";
+  $("d-note").textContent = found.problem || (found.lapsed
+    ? "Approving stores the declaration and the CI exposure exactly as shown here."
+    : "Approved.");
+  $("d-doc").textContent =
+    part("What CI exposes to factory/ branches", found.exposure.join("\n")) +
+    part(`factory/projects/${project}.toml`, found.toml || "") +
+    part("Approved until now", found.approved_toml && found.approved_toml !== found.toml ? found.approved_toml : "") +
+    part("Verification of the commands", found.verified
+      ? `${found.verified.ok ? "Done" : "Failed"}. ${found.verified.report}` : "") +
+    part("Tests not run, as they need a real key", found.not_run.join("\n")) +
+    part(`factory/projects/${project}.md (for the agents; not part of the approval)`, found.project_md);
+  if (found.lapsed && !found.problem) {
+    const button = el("button", "approve", "Approve project");
+    button.type = "button";
+    button.addEventListener("click", () => approveProject(project, found.digest));
+    $("d-actions").replaceChildren(button);
+  }
+}
+
+async function approveProject(project, digest) {
+  const response = await fetch(`/api/projects/${project}/approve`, {
+    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({digest}),
+  }).catch(() => null);
+  if (openProject !== project) return;
+  if (response && response.ok) {
+    await showProject(project);
+  } else {
+    $("d-error").textContent = response ? await response.text() : "The orchestrator isn't answering.";
+  }
+}
+
 async function showLog(project) {
   const fresh = openLog !== project;
-  openId = openFile = null;
+  openId = openFile = openProject = null;
   openLog = project;
   if (fresh) clearDecision();
   $("d-title").textContent = `${project}: template build log`;
@@ -110,13 +170,14 @@ function render() {
     ? `Waiting until ${until(state.limit.until)}: ${state.limit.why}. It carries on by itself; publishing and CI don't wait.`
     : state.limit_near
       ? `A usage limit is near: no new jobs start until ${until(state.limit_near)}. Jobs already taken carry on.` : "";
-  $("templates").replaceChildren(...state.red_bases.map(redCard), ...state.templates.map(templateCard));
-  $("templates").hidden = !state.templates.length && !state.red_bases.length;
+  $("templates").replaceChildren(...state.projects.map(projectCard), ...state.red_bases.map(redCard),
+                                 ...state.templates.map(templateCard));
+  $("templates").hidden = !state.projects.length && !state.templates.length && !state.red_bases.length;
   if (openId) show();
 }
 
 function open(id) {
-  openLog = null;
+  openLog = openProject = null;
   openId = id;
   openFile = null;
   clearDecision();
@@ -228,7 +289,7 @@ $("pause").addEventListener("click", async () => {
 });
 $("close").addEventListener("click", () => $("details").close());
 $("details").addEventListener("close", () => {
-  openId = openLog = null;
+  openId = openLog = openProject = null;
   history.replaceState(null, "", location.pathname);
 });
 poll();

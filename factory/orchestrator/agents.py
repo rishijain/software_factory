@@ -41,6 +41,8 @@ SCHEMAS = {
     **{f"reviewer-{kind}": _review for kind in REVIEWERS},
     "approver": _object(decision={"enum": ["APPROVE", "ESCALATE"]}, why=_list, for_human=_text,
                         commit_message=_text),
+    # not_run: tests skipped because they need a real key. toml is ignored when verifying.
+    "repo-scout": _object(project_md=_text, toml=_text, unknowns=_list, not_run=_list),
 }
 
 
@@ -87,6 +89,9 @@ def agent_definition(role):
 
 def prompt_for(role, job):
     folder = f"{sandboxes.SCRATCH}/{role}"
+    if role == "repo-scout":
+        return (f"Project {job['project']}. Your input folder is {folder}; mode.txt there says what to do. "
+                "The project is the current directory.")
     said = (f"Job {job['id']}, project {job['project']}, round {job['round']}. Your input folder is {folder}. "
             f"The project is the current directory, based on commit {job['base_commit']}.")
     if role == "builder":
@@ -101,11 +106,12 @@ class RealAgents:
 
     def run(self, role, sandbox, inputs):
         job = inputs["job"]
-        minutes = self.settings.builder_minutes if role == "builder" else self.settings.step_minutes
+        long = role in ("builder", "repo-scout")  # the scout builds nothing, but runs whole test suites
+        minutes = self.settings.builder_minutes if long else self.settings.step_minutes
         while True:
             interruptions = sandbox.interruptions
             try:
-                return self._run(role, sandbox, job, minutes * 60)
+                return self._run(role, sandbox, job, minutes * 60, inputs.get("files"))
             except sbx.SbxTimeout:
                 sandbox.interrupt()
                 raise AgentError(f"{role} took more than {minutes} minutes")
@@ -134,9 +140,10 @@ class RealAgents:
             files[name] = path.read_bytes()
         return files
 
-    def _run(self, role, sandbox, job, seconds):
+    def _run(self, role, sandbox, job, seconds, given=None):
         folder = f"{sandboxes.SCRATCH}/{role}"
-        files = self._inputs(role, job)
+        # the scout has no job folder: it is given its files
+        files = self._inputs(role, job) if given is None else dict(given)
         if role == "builder":
             files["screenshot.py"] = SCREENSHOT_SCRIPT.read_bytes()
             sandbox.put(sandboxes.SCREENSHOTS, {name.removeprefix("screenshots/"): data
@@ -206,8 +213,8 @@ class RealAgents:
 
     def _keep(self, job, role, output):
         """The run's whole stream, for the engineer to read when something went wrong."""
-        logs = self.home / "jobs" / job["id"] / "logs"
-        logs.mkdir(exist_ok=True)
+        logs = Path(job["logs"]) if job.get("logs") else self.home / "jobs" / job["id"] / "logs"
+        logs.mkdir(parents=True, exist_ok=True)
         number = sum(1 for path in logs.iterdir() if re.fullmatch(rf"{role}-\d+\.jsonl", path.name)) + 1
         (logs / f"{role}-{number}.jsonl").write_bytes(output[-10_000_000:])
 

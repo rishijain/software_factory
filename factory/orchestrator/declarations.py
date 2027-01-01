@@ -1,6 +1,6 @@
 """factory/projects/<project>.toml: what a project needs and may reach. Enforced by code.
 
-Project approval (ticket 14) will decide which version is used; until then it is the file as it is.
+Jobs use the version the engineer approved (approvals.py), which is kept as text and parsed here.
 """
 import dataclasses
 import re
@@ -28,10 +28,17 @@ class Declaration:
 def load(home, project):
     name = f"projects/{project}.toml"
     try:
-        with open(home / name, "rb") as file:
-            given = tomllib.load(file)
+        text = (home / name).read_bytes().decode()
     except FileNotFoundError:
         raise DeclarationError(f"no declaration: write factory/{name}")
+    except ValueError as error:
+        raise DeclarationError(f"{name} is not valid TOML: {error}")
+    return parse(text, name)
+
+
+def parse(text, name):
+    try:
+        given = tomllib.loads(text)
     except ValueError as error:
         raise DeclarationError(f"{name} is not valid TOML: {error}")
 

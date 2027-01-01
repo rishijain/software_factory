@@ -10,3 +10,6 @@
 **Scope (non-negotiable):** a job belongs to one project. Agents never touch `.github/` or other CI/deploy
 config. `reviewer-code` fails the review if the diff touches CI config, and the approver escalates. If the
 feature needs such a change, the builder says so in its report for the engineer.
+
+**Real keys (non-negotiable):** sandboxes hold only made-up values. A test that needs a real key or secret is
+skipped, never faked into passing, and listed as not run.

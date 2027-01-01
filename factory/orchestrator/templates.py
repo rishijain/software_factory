@@ -86,27 +86,43 @@ class Templates:
                 (self.folder / f"{project}.json").unlink()
         self._held.clear()
 
-    def ensure(self, project):
-        """The tag of the project's up-to-date template, building it first if needed. Raises Held."""
+    def base(self):
+        """The tag of the base image, building it first if needed."""
+        self.folder.mkdir(exist_ok=True)
+        tag = self._base_tag()
+        with open(self.folder / "build.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            if tag not in self.sbx.templates():
+                with open(self.folder / "base.log", "w", encoding="utf-8") as output:
+                    self._build_base(tag, output)
+        return tag
+
+    def _base_tag(self):
+        return "factory-base:" + fingerprint(sandbox_cli.STOCK_IMAGE, *BASE_HOSTS,
+                                             *((IMAGES / name).read_bytes() for name in BASE_FILES))
+
+    def ensure(self, project, approved=None):
+        """The tag of the project's up-to-date template, building it first if needed. Raises Held.
+        `approved`: the approved declaration's text; without it, the file is used."""
         checked, why = self._held.get(project, (None, None))
         if checked is not None and time.monotonic() - checked < self.recheck_seconds:
             raise Held(why)
         try:
-            tag = self._ensure(project)
+            tag = self._ensure(project, approved)
         except Held as held:
             self._held[project] = (time.monotonic(), str(held))
             raise
         self._held.pop(project, None)
         return tag
 
-    def _ensure(self, project):
+    def _ensure(self, project, approved):
         self.folder.mkdir(exist_ok=True)
         known, key = states(self.home).get(project, {}), None
         try:
-            declaration = declarations.load(self.home, project)
+            declaration = (declarations.load(self.home, project) if approved is None
+                           else declarations.parse(approved, f"projects/{project}.toml"))
             inputs = self._inputs(project)
-            base = "factory-base:" + fingerprint(sandbox_cli.STOCK_IMAGE, *BASE_HOSTS,
-                                                 *((IMAGES / name).read_bytes() for name in BASE_FILES))
+            base = self._base_tag()
             key = fingerprint(project, base, json.dumps([declaration.setup, declaration.setup_hosts]),
                               *(inputs[name] for name in INPUTS))
             if known.get("status") == "failed" and known.get("fingerprint") == key:

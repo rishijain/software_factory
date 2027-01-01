@@ -17,6 +17,8 @@
 <lint command for changed files>
 ```
 
+**Not run:** <tests that need a real key or secret, so are skipped in a sandbox; `none` if there are none>
+
 **Screenshots:** <how to run the app on a given port `<port>` and stop it again, and its URL; or the
 static file to open. `none` for a project with no UI>
 

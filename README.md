@@ -131,6 +131,7 @@ python3.12 factory/orchestrator start          # real agents, on your subscripti
 python3.12 factory/orchestrator start --fake   # or fakes: commits a made-up file to a factory/ branch of the project
 python3.12 factory/orchestrator status
 python3.12 factory/orchestrator stop
+python3.12 factory/orchestrator init <project> [path]   # set a project up (or `/factory init`)
 python3.12 -m unittest discover -s factory/orchestrator/tests
 ```
 ### Images and templates
@@ -144,6 +145,9 @@ To try a declaration out, build its template by hand:
 python3.12 factory/orchestrator build <project>
 FACTORY_REAL_SANDBOX=/path/to/rails/app python3.12 factory/orchestrator/tests/test_real_sandbox.py -v
 ```
+`init` has the repo scout, in a sandbox, propose the project's `.toml` and `.md`. You approve the `.toml` and
+what CI exposes to `factory/` branches on the dashboard; the commands are then verified. Jobs use exactly what
+you approved: after a `.toml` change new ones wait, and after a CI workflow change they stop before pushing.
 
 ### The queue
 Add `- [ ] [<project>] <feature>` lines to `factory/queue.md`. A line is taken once the file has been unchanged for

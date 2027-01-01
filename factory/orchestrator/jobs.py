@@ -11,11 +11,13 @@ import threading
 import time
 
 import agents as calling
+import approvals as approving
 import ci
 import github as hub
 import guards
 import host
 import limits as limiting
+import onboarding
 import publishing
 import source
 import templates
@@ -30,6 +32,7 @@ CHOICES = {
                     ("approve", "request-changes", "reject")),
     **dict.fromkeys(("failed", "publishing", "spending-cap", "stopped"), ("retry", "reject")),
     "ci-config": ("request-changes", "reject"),
+    "ci-changed": ("retry", "reject"),
 }
 LONGEST_NOTE = 2000
 LONGEST_SUBJECT = 200
@@ -188,7 +191,8 @@ class JobStore:
 
 
 class Runner:
-    def __init__(self, home, settings, queue, agents, sandboxes, publisher, on_save=None, templates=None, limits=None):
+    def __init__(self, home, settings, queue, agents, sandboxes, publisher, on_save=None, templates=None, limits=None,
+                 approvals=None):
         self.limits = limits or limiting.Limits(home, settings)
         self.home = home
         self.settings = settings
@@ -197,6 +201,8 @@ class Runner:
         self.sandboxes = sandboxes
         self.publisher = publisher
         self.templates = templates  # none with fake sandboxes
+        self.approvals = approvals  # none with fake agents: they reach nothing
+        self._ci_looked = {}  # project -> when its CI config was last read
         self.store = JobStore(home, on_save)
         if templates:
             templates.in_use = self._templates_in_use
@@ -227,6 +233,8 @@ class Runner:
         """If a slot is free, start a job in it, in the background. False if nothing was started."""
         if len(self.running()) >= self.settings.jobs_at_once:
             return False
+        if self.start_verification():
+            return True
         job = self.claim()
         if job:
             threading.Thread(target=self._work, args=(job,), name=job["id"], daemon=True).start()
@@ -242,7 +250,7 @@ class Runner:
     def _claim_line(self):
         if paused(self.home) or self.limits.waiting() or self.limits.warning():
             return None
-        item, template = self._next_item()
+        item, template, declaration = self._next_item()
         if not item:
             return None
         with self._lock:
@@ -262,6 +270,8 @@ class Runner:
                 job.update(track=track, parent=item.parent, branch=f"factory/{track}")
             if template:
                 job["template"] = template
+            if declaration is not None:
+                job["declaration"] = declaration  # kept while it runs, whatever is approved meanwhile
             self.slots[job_id] = Slot(template)
             self.store.save(job)
         marked = False
@@ -285,11 +295,15 @@ class Runner:
                 and (not limited or job["next"] == "publish")  # publishing needs no agent
 
         for job in sorted(filter(waits, self.store.all()), key=lambda job: job["answered"]):
-            template = None
-            # publishing needs no sandbox, unless a track has moved under the job and it must be built again
-            if self.templates and (job["next"] != "publish" or job.get("track") and not limited):
+            template, declaration = None, None
+            if self.approvals:
+                declaration = self.approvals.declaration(job["project"])
+                if declaration is None:
+                    continue
+            # publishing needs no sandbox, unless the job has to move and may be built again
+            if self.templates and (job["next"] != "publish" or (job.get("track") or job.get("rebase")) and not limited):
                 try:
-                    template = self.templates.ensure(job["project"])
+                    template = self._template(job["project"], declaration)
                 except templates.Held:
                     continue
             with self._lock:
@@ -301,6 +315,8 @@ class Runner:
                 job["answered"] = None
                 if template:
                     job["template"] = template
+                if declaration is not None:
+                    job["declaration"] = declaration
                 self.store.save(job)
             return job
         return None
@@ -405,19 +421,101 @@ class Runner:
         log.warning("%s: sandbox %s is kept until the next start", job["id"], sandbox.name)
         return (sandbox.name,)
 
+    def _template(self, project, declaration):
+        if declaration is None:
+            return self.templates.ensure(project)
+        return self.templates.ensure(project, declaration)
+
     def _next_item(self):
-        """The first queued item whose project is not held, and the template to run it on."""
+        """The first queued item whose project is not held, the template to run it on, and the declaration."""
         held = set()
         found = self.store.all()
         for item in self.source.usable(unfinished(found), tracks.states(found)):
+            declaration = None
+            if self.approvals:
+                if self.approvals.holds(item.project):
+                    continue
+                declaration = self.approvals.declaration(item.project)
             if not self.templates:
-                return item, None
+                return item, None, declaration
             if item.project not in held:
                 try:
-                    return item, self.templates.ensure(item.project)
+                    return item, self._template(item.project, declaration), declaration
                 except templates.Held:
                     held.add(item.project)
-        return None, None
+        return None, None, None
+
+    # ---- project setup ----
+    def approve(self, project, digest):
+        """The engineer's approval of a project, as they were shown it. Raises Refused."""
+        with self._lock:
+            if not self.approvals or project not in self.approvals.projects():
+                raise Refused("there is no such project to approve")
+            try:
+                self.approvals.approve(project, digest)
+            except approving.ApprovalError as error:
+                raise Refused(str(error))
+        log.info("%s: the engineer approved the project", project)
+
+    def start_verification(self):
+        """Try one approved project's commands, in a slot, in the background. False if there is none to try."""
+        claimed = self._claim_verification()
+        if claimed:
+            threading.Thread(target=self._verify, args=claimed, name=claimed[0]["id"], daemon=True).start()
+        return bool(claimed)
+
+    def verify_next(self):
+        """The same, here and now."""
+        claimed = self._claim_verification()
+        if claimed:
+            self._verify(*claimed)
+        return bool(claimed)
+
+    def _claim_verification(self):
+        if not self.approvals or self.limits.waiting() or self.limits.warning():
+            return None
+        for project in self.approvals.to_verify():
+            job_id, declaration = f"verify-{project}", self.approvals.declaration(project)
+            if job_id in self.running():
+                continue
+            try:
+                template = self._template(project, declaration) if self.templates else None
+                clone, commit = self.publisher.prepare(project)
+            except templates.Held:
+                continue  # shown with its build log; tried again once it builds
+            except Exception as error:
+                log.warning("%s: can't verify its commands yet: %s", project, error)
+                continue
+            with self._lock:
+                self.slots[job_id] = Slot(template)
+            return onboarding.scout_job(self.home, project, job_id, commit, template, declaration), clone
+        return None
+
+    def _verify(self, job, clone):
+        project = job["project"]
+
+        def check():
+            result = self._call("repo-scout", sandbox, job, files=onboarding.scout_files(self.home, project, "verify"))
+            return result, onboarding.check_notes(result)
+
+        try:
+            with self._sandbox(clone, job, reviewing=False) as sandbox:
+                result, notes = self._step(job, "verifying the commands", check, claude=True)
+            with self._lock:
+                write(self.home / "projects" / f"{project}.md", notes)
+                self.approvals.verified(project, job["declaration"], True,
+                                        "\n".join(result["unknowns"]), result["not_run"])
+            log.info("%s: its commands were verified", project)
+        except (Shutdown, Waiting):
+            pass  # tried again later
+        except Exception as error:
+            if not (self._stopping or self.slots[job["id"]].cut_off):
+                log.warning("%s: could not verify its commands: %s", project, error)
+                with self._lock:
+                    self.approvals.verified(project, job["declaration"], False, str(error))
+        finally:
+            with self._lock:
+                self.slots.pop(job["id"], None)
 
     # ---- the engineer's decisions ----
     def pause(self, on):
@@ -460,6 +558,8 @@ class Runner:
                 job.update(stage="rejected", decision="REJECT (human)", note="rejected by you", answered=None)
             else:
                 job.pop("crashes", None)
+                if job.get("reason") == "ci-changed" and not job.get("track"):
+                    job["rebase"] = True  # or the branch would still carry the old workflows
                 if note and action in ("retry", "request-changes"):
                     self._add_note(job_id, note)
                 if action == "approve":
@@ -526,6 +626,21 @@ class Runner:
             except Exception as error:  # looked at again next time
                 log.warning("%s: could not check on its published change: %s", job["id"], error)
         self._look_at_bases()
+        self._look_at_ci_config()
+
+    def _look_at_ci_config(self):
+        """Read each project's CI config now and then, so that a change is put to the engineer."""
+        if not self.approvals:
+            return
+        for project in self.approvals.projects():
+            recently = time.monotonic() - self._ci_looked.get(project, float("-inf")) < self.base_seconds
+            if recently and self.approvals.seen(project):
+                continue
+            self._ci_looked[project] = time.monotonic()
+            try:
+                self.approvals.read_ci(project)
+            except Exception as error:
+                log.warning("%s: could not read its CI config: %s", project, error)
 
     def _look_at_running(self, job):
         """Merging or closing a pull request stops the work being done on it."""
@@ -977,6 +1092,8 @@ class Runner:
                 self._add_conflict_note(job, conflicted)
             write(folder / "change.patch", patch)
             self._move_base(job, latest, latest if job.get("track") else None)
+            if conflicted and job["next"] not in ("spec", "build"):
+                self._send_back(job)
         job["rebase"] = False
         self.store.save(job)
 
@@ -1134,6 +1251,10 @@ class Runner:
                 job, *self.publisher.prepare(job["project"])), "publishing"):
             return False
         refuse_ci(self._change(clone, job))  # never pushed, however the job got here
+        if self.approvals and self._step(job, "publishing",
+                                         lambda: self.approvals.ci_changed(job["project"]), "publishing"):
+            raise NeedsHuman("CI workflows changed since you approved the project: approve it again on the "
+                             "dashboard, then Retry", "ci-changed")
         patch = saved_patch(self.store.folder(job["id"]))
         done = self._step(job, "publishing", lambda: self._push(job, patch), "publishing")
         if done.get("pr_state") in ENDED:

@@ -27,6 +27,8 @@ You may be resumed for later rounds: re-read the files every round, they are the
 - Implement the spec, nothing outside its scope. Follow the conventions in the project file.
 - Write or update tests, in the project's own test framework, so each acceptance criterion is covered.
 - Run the targeted tests and linters from the project file on what you changed, run from the project root. Fix failures.
+  Skip tests that need a real key (the project file's `**Not run:**` entry lists the known ones) and list each
+  in your report as `NOT RUN: needs a real key`.
 - **Screenshots are required** when the spec's UI surface is not `none`, even for a small change: the reviewers
   have no other way to see the page. start the app as the project file's
   `**Screenshots:**` entry says (if it has none, use the README), on a free port. For each affected page run

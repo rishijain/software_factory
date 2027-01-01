@@ -13,6 +13,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import approvals as approving
 import jobs
 import limits
 import settings
@@ -30,6 +31,10 @@ DOCUMENT_URL = re.compile(r"/api/jobs/(\d+-[a-z0-9-]+)/files/(.+)")
 LOG_URL = re.compile(r"/api/templates/([A-Za-z0-9_][A-Za-z0-9_.-]*)/log")
 DECISION_URL = re.compile(r"/api/jobs/(\d+-[a-z0-9-]+)/(approve|request-changes|retry|reject|stop|mark-merged)")
 PAUSE_URL = re.compile(r"/api/(pause|resume)")
+PROJECT_URL = re.compile(r"/api/projects/([A-Za-z0-9_][A-Za-z0-9_.-]*)")
+APPROVE_URL = re.compile(PROJECT_URL.pattern + "/approve")
+LAPSED = {"new": "not approved yet", "declaration": "its declaration changed: new jobs wait",
+          "ci": "its CI workflows changed: jobs stop before pushing"}
 LARGEST_DOCUMENT = 500_000
 LARGEST_REQUEST = 20_000
 WORKING = ("queued", "spec", "build", "review", "approval")
@@ -55,7 +60,27 @@ def url(port):
     return f"http://localhost:{port}"
 
 
-def state(home, active):
+def _projects(approvals, running):
+    """The projects that want the engineer, or are having their commands verified."""
+    found = []
+    for name in approvals.projects():
+        lapsed, record = approvals.lapsed(name), approvals.record(name)
+        verified = record and record["verified"]
+        if lapsed:
+            status, note = "approval", LAPSED[lapsed]
+        elif f"verify-{name}" in running:
+            status, note = "verifying", "its commands are being verified"
+        elif not verified:
+            status, note = "verifying", "its commands are waiting to be verified"
+        elif not verified["ok"]:
+            status, note = "unverified", f"its commands could not be verified: {verified['report']}"
+        else:
+            continue
+        found.append({"project": name, "status": status, "note": note, "held": approvals.holds(name)})
+    return found
+
+
+def state(home, active, approvals=None):
     """Everything the page shows. `active` returns the ids of the jobs being run right now."""
     before = active()
     store = jobs.JobStore(home)
@@ -70,6 +95,13 @@ def state(home, active):
     built = {name: one for name, one in templates.states(home).items()
              if name in registry and one.get("status") in ("building", "failed")}
     paused = jobs.paused(home)
+    setups = []
+    if approvals:
+        try:
+            setups = _projects(approvals, running)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            problem = problem or f"Can't read the project approvals: {error}"
+    held = {one["project"] for one in setups if one["held"]}
     limit, near = None, None
     try:
         limited = limits.Limits(home, settings.load(home))
@@ -78,7 +110,9 @@ def state(home, active):
     except (settings.SettingsError, OSError) as error:
         problem = problem or str(error)
     return {"jobs": [_job(store.folder(job["id"]), job, registry, running) for job in found],
-            "waiting": [{"line": line, "why": why or _wait(built.get(project), paused, settled, limit, near)}
+            "projects": setups,
+            "waiting": [{"line": line, "why": why or ("its project needs your approval" if project in held else
+                                                      _wait(built.get(project), paused, settled, limit, near))}
                         for line, project, why in waiting],
             "paused": paused, "limit": limit, "limit_near": None if limit else near,
             "red_bases": [{"project": name, "checks": one["checks"]}
@@ -149,7 +183,15 @@ class Handler(BaseHTTPRequestHandler):
             name, kind = ASSETS[path]
             self._send(200, (PAGE / name).read_bytes(), kind)
         elif path == "/api/state":
-            self._send(200, json.dumps(state(self.server.home, self.server.active)), "application/json")
+            found = state(self.server.home, self.server.active, self.server.approvals)
+            self._send(200, json.dumps(found), "application/json")
+        elif self.server.approvals and (project := PROJECT_URL.fullmatch(path)):
+            if project[1] not in self.server.approvals.projects():
+                return self._send(404, "no such project")
+            notes = self.server.home / "projects" / f"{project[1]}.md"
+            proposal = self.server.approvals.proposal(project[1])
+            proposal["project_md"] = notes.read_text(encoding="utf-8", errors="replace") if notes.is_file() else ""
+            self._send(200, json.dumps(proposal), "application/json")
         elif document and DOCUMENT.fullmatch(document[2]):
             try:
                 with open(self.server.home / "jobs" / document[1] / document[2], "rb") as file:
@@ -174,20 +216,25 @@ class Handler(BaseHTTPRequestHandler):
                 or self.headers.get("Content-Type") != "application/json":
             return self._send(403, "only the dashboard's own page may do this")
         decision, pause = DECISION_URL.fullmatch(self.path), PAUSE_URL.fullmatch(self.path)
-        if not (decision and self.server.decide) and not (pause and self.server.pause):
+        approval = APPROVE_URL.fullmatch(self.path)
+        if not (decision and self.server.decide) and not (pause and self.server.pause) \
+                and not (approval and self.server.approve):
             return self._send(404, "not found")
         try:
             length = int(self.headers.get("Content-Length", 0))
             if not 0 <= length <= LARGEST_REQUEST:
                 return self._send(413, "the note is too long")
-            note = json.loads(self.rfile.read(length) or b"{}").get("note", "")
-            if not isinstance(note, str):
+            body = json.loads(self.rfile.read(length) or b"{}")
+            note, digest = body.get("note", ""), body.get("digest", "")
+            if not isinstance(note, str) or not isinstance(digest, str):
                 raise ValueError("the note must be text")
         except (ValueError, AttributeError):
             return self._send(400, "bad request")
         try:
             if pause:
                 self.server.pause(pause[1] == "pause")
+            elif approval:
+                self.server.approve(approval[1], digest)
             else:
                 self.server.decide(decision[1], decision[2], note)
         except jobs.Refused as why:
@@ -210,9 +257,10 @@ class Handler(BaseHTTPRequestHandler):
         pass  # the page asks every two seconds
 
 
-def serve(home, port, active, decide=None, pause=None):
+def serve(home, port, active, decide=None, pause=None, approvals=None, approve=None):
     """Start serving in the background and return the server."""
     server = ThreadingHTTPServer((ADDRESS, port), Handler)
     server.home, server.active, server.decide, server.pause = home, active, decide, pause
+    server.approvals, server.approve = approvals, approve
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server

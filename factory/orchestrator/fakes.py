@@ -107,6 +107,10 @@ class FakeAgents:
             if not callable(result):
                 return result
             result()
+        if role == "repo-scout":
+            project = inputs["job"]["project"]
+            return {"project_md": f"# {project}\n\nWritten by the fake scout.\n", "toml": 'job_hosts = []\n',
+                    "unknowns": [], "not_run": []}
         if role.startswith("reviewer-"):
             return _PASS
         if role == "approver":

@@ -64,22 +64,18 @@ valid JSON, and set `updated`. The dashboard polls it, so update it the moment a
 ## Commands
 
 ### `/factory init <project> [path]`
-One-time setup for one project repo, or again to refresh it. Run it once per project.
-1. **Check.** `factory/projects/_template.md`, `factory/policy.md`, `factory/config.json`,
-   `factory/projects.json` and `.claude/agents/` must exist. Resolve the project's path: the `path`
-   argument if given, else its entry in `factory/projects.json`. If neither exists, ask the user for the path and stop.
-   The path must be an absolute path to a git repo (`git -C <path> rev-parse --git-dir`).
-2. **Register.** Add or update the project's entry in `factory/projects.json` (`path`; edit only that
-   entry). Remove the `example-app` entry if it is still there.
-3. **Scout.** Spawn `repo-scout`: "Factory home `<cwd>`, project `<project>`, project repo `<path>`. Write
-   `factory/projects/<project>.md`." It returns the base branch, the GitHub `owner/repo` and a list of unknowns.
-4. **Wire up.** Set `base_branch` and `github` for the project in `factory/projects.json`. Ensure `.gitignore`
-   contains the line `factory/worktrees/` (append it if missing, create the file if needed).
-5. **Confirm.** Show the user the new `factory/projects/<project>.md` and the scout's unknowns. Ask
-   them to correct anything wrong. Apply their corrections yourself, since this is a small text edit
-   and not agent work. Do not commit.
-6. **Report** in 2-3 lines: what was filled in, what still needs the engineer, and that
-   `/factory <project> <feature>` is ready to use.
+One-time setup for one project repo, or again to refresh it. The repo scout runs in a sandbox, not as a
+subagent of yours: don't spawn it, and don't read the project's code yourself.
+1. Run `python3.12 factory/orchestrator init <project> [path]` from the factory home, in the background: the first
+   time it builds the base image, which can take a long while. It registers the project, and writes
+   `factory/projects/<project>.md` and `<project>.toml`. Give `path` for a project not yet in `factory/projects.json`.
+2. If it fails, show what it printed and stop.
+3. Show the engineer both files and everything it printed: unknowns, tests not run and what CI exposes. If CI
+   gives `factory/` branches deploy or production secrets, say that this should be fixed first.
+4. Apply their corrections to the two files yourself. Do not commit.
+5. Tell them to approve the project on the dashboard (`python3.12 factory/orchestrator start`). You can't
+   approve it for them. The orchestrator verifies the commands after approval, and new jobs wait until then
+   whenever the `.toml` differs from what was approved.
 
 ### `/factory <project> <feature>`: new job
 0. The first word is the project. It must be in `factory/projects.json` with an existing git repo at its `path`,

@@ -1,9 +1,11 @@
 """The `sbx` (Docker Sandboxes) command. Everything that runs it goes through here."""
+import contextlib
 import json
 import os
 import shlex
 import subprocess
 import tempfile
+import threading
 import time
 
 STOCK_IMAGE = "docker/sandbox-templates:claude-code"
@@ -34,13 +36,20 @@ def _bounded(command, stdin, timeout, limit):
             def too_much():
                 return sum(os.fstat(file.fileno()).st_size for file in (out, err)) > limit
 
+            def feed():
+                with contextlib.suppress(OSError):  # it ended without reading it all
+                    with process.stdin as pipe:
+                        pipe.write(stdin)
+
+            # Not `communicate`: called again after a timeout, it can stop sending the input.
+            feeder = threading.Thread(target=feed, daemon=True)
+            feeder.start()
             try:
                 while True:
                     try:
-                        process.communicate(stdin, timeout=min(0.2, max(0, end - time.monotonic())))
+                        process.wait(min(0.2, max(0, end - time.monotonic())))
                         break
                     except subprocess.TimeoutExpired:
-                        stdin = None  # the first call keeps it, and goes on writing it
                         if too_much():
                             raise SbxTooMuch(f"wrote more than {limit} bytes")
                         if time.monotonic() >= end:
@@ -49,6 +58,7 @@ def _bounded(command, stdin, timeout, limit):
                     raise SbxTooMuch(f"wrote more than {limit} bytes")
             finally:
                 process.kill()  # nothing to do if it has ended
+                feeder.join(5)
         out.seek(0)
         err.seek(0)
         return process.returncode, out.read(), err.read()

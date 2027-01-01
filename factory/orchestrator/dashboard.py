@@ -1,5 +1,5 @@
 """The dashboard: served by the orchestrator, to this machine only. It changes no files itself: the
-engineer's decisions are sent to job running.
+engineer's decisions, and the pause switch, are sent to job running.
 
 Job documents are written by agents, so they are only ever served as plain text, and the page puts
 everything on screen as text.
@@ -25,6 +25,7 @@ DOCUMENT = re.compile(r"spec\.md|build\.md|decision\.md|rework\.md|round-\d+/rev
 DOCUMENT_URL = re.compile(r"/api/jobs/(\d+-[a-z0-9-]+)/files/(.+)")
 LOG_URL = re.compile(r"/api/templates/([A-Za-z0-9_][A-Za-z0-9_.-]*)/log")
 DECISION_URL = re.compile(r"/api/jobs/(\d+-[a-z0-9-]+)/(approve|request-changes|retry|reject|stop)")
+PAUSE_URL = re.compile(r"/api/(pause|resume)")
 LARGEST_DOCUMENT = 500_000
 LARGEST_REQUEST = 20_000
 WORKING = ("queued", "spec", "build", "review", "approval")
@@ -51,28 +52,36 @@ def url(port):
 
 
 def state(home, active):
-    """Everything the page shows. `active` returns the id of the job being run right now, if any."""
+    """Everything the page shows. `active` returns the ids of the jobs being run right now."""
     before = active()
     store = jobs.JobStore(home)
     found, problem = store.all(), None
-    running = {before, active()}  # a job that started or finished while reading is not "interrupted"
+    running = before | active()  # a job that started or finished while reading is not "interrupted"
     try:
         registry = source.projects(home)
-        waiting = source.QueueSource(home).pending()
+        queue = source.QueueSource(home)
+        waiting, settled = queue.pending(jobs.unfinished(found)), queue.settled()
     except (OSError, ValueError, KeyError, TypeError) as error:
-        registry, waiting, problem = {}, [], f"Can't read the queue or projects.json: {error}"
+        registry, waiting, settled, problem = {}, [], True, f"Can't read the queue or projects.json: {error}"
     built = {name: one for name, one in templates.states(home).items()
              if name in registry and one.get("status") in ("building", "failed")}
+    paused = jobs.paused(home)
     return {"jobs": [_job(store.folder(job["id"]), job, registry, running) for job in found],
-            "waiting": [{"line": line, "why": why or _wait(built.get(project))} for line, project, why in waiting],
+            "waiting": [{"line": line, "why": why or _wait(built.get(project), paused, settled)}
+                        for line, project, why in waiting],
+            "paused": paused,
             "templates": [{"project": name, "status": one["status"], "note": one.get("note", "")}
                           for name, one in built.items()],
             "problem": problem}
 
 
-def _wait(template):
+def _wait(template, paused, settled):
+    if paused:
+        return "new queue lines are paused"
     if not template:
-        return "waiting for the job before it"
+        if not settled:
+            return f"starts once the queue has been unchanged for {source.QUIET_SECONDS} seconds"
+        return "waiting for a free slot"
     if template["status"] == "building":
         return "its project's template is being built"
     return "project held: its template could not be built"
@@ -142,8 +151,8 @@ class Handler(BaseHTTPRequestHandler):
         if host not in (f"localhost:{port}", f"{ADDRESS}:{port}") or self.headers.get("Origin") != f"http://{host}" \
                 or self.headers.get("Content-Type") != "application/json":
             return self._send(403, "only the dashboard's own page may do this")
-        decision = DECISION_URL.fullmatch(self.path)
-        if not decision or not self.server.decide:
+        decision, pause = DECISION_URL.fullmatch(self.path), PAUSE_URL.fullmatch(self.path)
+        if not (decision and self.server.decide) and not (pause and self.server.pause):
             return self._send(404, "not found")
         try:
             length = int(self.headers.get("Content-Length", 0))
@@ -155,11 +164,14 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, AttributeError):
             return self._send(400, "bad request")
         try:
-            self.server.decide(decision[1], decision[2], note)
+            if pause:
+                self.server.pause(pause[1] == "pause")
+            else:
+                self.server.decide(decision[1], decision[2], note)
         except jobs.Refused as why:
             return self._send(409, str(why))
         except OSError as error:
-            return self._send(500, f"could not save the decision: {error}")
+            return self._send(500, f"could not save that: {error}")
         self._send(200, "done")
 
     def _send(self, status, body, kind="text/plain"):
@@ -176,9 +188,9 @@ class Handler(BaseHTTPRequestHandler):
         pass  # the page asks every two seconds
 
 
-def serve(home, port, active, decide=None):
+def serve(home, port, active, decide=None, pause=None):
     """Start serving in the background and return the server."""
     server = ThreadingHTTPServer((ADDRESS, port), Handler)
-    server.home, server.active, server.decide = home, active, decide
+    server.home, server.active, server.decide, server.pause = home, active, decide, pause
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server

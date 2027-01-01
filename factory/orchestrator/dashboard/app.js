@@ -86,6 +86,10 @@ function render() {
   $("board").replaceChildren(...columns);
   $("problem").hidden = !state.problem;
   $("problem").textContent = state.problem || "";
+  $("pause").hidden = false;
+  $("pause").textContent = state.paused ? "Resume new work" : "Pause new work";
+  $("paused").hidden = !state.paused;
+  $("paused").textContent = state.paused ? "Paused: no new queue lines start. Jobs already taken carry on." : "";
   $("templates").replaceChildren(...state.templates.map(templateCard));
   $("templates").hidden = !state.templates.length;
   if (openId) show();
@@ -189,6 +193,15 @@ async function poll() {
   setTimeout(poll, 2000);
 }
 
+$("pause").addEventListener("click", async () => {
+  const response = await fetch(`/api/${state.paused ? "resume" : "pause"}`, {
+    method: "POST", headers: {"Content-Type": "application/json"}, body: "{}",
+  }).catch(() => null);
+  if (!response || !response.ok) {
+    $("problem").hidden = false;
+    $("problem").textContent = response ? await response.text() : "The orchestrator isn't answering.";
+  }
+});
 $("close").addEventListener("click", () => $("details").close());
 $("details").addEventListener("close", () => {
   openId = openLog = null;

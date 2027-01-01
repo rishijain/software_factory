@@ -49,6 +49,12 @@ class FactoryCase(unittest.TestCase):
 
     def queue(self, *lines):
         (self.home / "queue.md").write_text("# Queue\n\n" + "\n".join(lines) + "\n")
+        self.leave_alone()
+
+    def leave_alone(self):
+        """As if the queue was last changed a while ago."""
+        then = time.time() - 60
+        os.utime(self.home / "queue.md", (then, then))
 
     def run_one(self, **script):
         self.agents = fakes.FakeAgents({role.replace("_", "-"): results for role, results in script.items()})
@@ -134,12 +140,12 @@ class Source(FactoryCase):
     def test_unusable_lines_are_left_and_reported(self):
         self.queue("- [ ] [nope] x", "- [ ] no tag", "- [ ] [app] parent", "  - [ ] child", "- [ ] [app] good")
         runner = cli.build_runner(self.home, fakes.FakeAgents(), fakes.FakeSandboxes())
-        item = runner.source.next_item()
-        self.assertEqual("good", item.text)
-        self.assertEqual(3, len(runner.source.skipped))
+        self.assertEqual(["good"], [item.text for item in runner.source.usable()])
+        self.assertEqual(3, len([why for _, _, why in runner.source.pending() if why]))
 
     def test_marking_keeps_the_rest_of_the_file(self):
         (self.home / "queue.md").write_bytes(b"note\r\n- [ ] [app] Add a thing\r\n- [x] old\r\n")
+        self.leave_alone()
         self.run_one()
         self.assertEqual("note\r\n- [x] [app] Add a thing → 001-add-a-thing\r\n- [x] old\r\n".encode(),
                          (self.home / "queue.md").read_bytes())
@@ -162,8 +168,8 @@ class Settings(FactoryCase):
 class Dashboard(FactoryCase):
     def setUp(self):
         super().setUp()
-        self.active = None
-        server = dashboard.serve(self.home, 0, lambda: self.active)
+        self.active = set()
+        server = dashboard.serve(self.home, 0, lambda: set(self.active))
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         self.port = server.server_address[1]
@@ -198,7 +204,7 @@ class Dashboard(FactoryCase):
 
     def test_queue_lines_not_started(self):
         self.queue("- [ ] [app] later", "- [ ] [nope] x")
-        self.assertEqual(["waiting for the job before it", "unknown project 'nope'"],
+        self.assertEqual(["waiting for a free slot", "unknown project 'nope'"],
                          [waiting["why"] for waiting in self.state()["waiting"]])
 
     def test_a_job_nobody_is_running_says_so(self):
@@ -206,7 +212,7 @@ class Dashboard(FactoryCase):
         path = self.home / "jobs" / job["id"] / "job.json"
         path.write_text(json.dumps({**job, "stage": "build"}))
         self.assertTrue(self.state()["jobs"][0]["interrupted"])
-        self.active = job["id"]
+        self.active = {job["id"]}
         self.assertFalse(self.state()["jobs"][0]["interrupted"])
 
     def test_agent_text_is_only_ever_plain_text(self):

@@ -253,8 +253,9 @@ class FromTheSandbox(unittest.TestCase):
     def test_output_without_end_is_cut_off(self):
         with tempfile.TemporaryDirectory() as folder:
             program = Path(folder) / "sbx"
-            program.write_text(f"#!{sys.executable}\nimport sys\n"
+            program.write_text(f"#!{sys.executable}\nimport sys, time\n"
                                "if 'flood' in sys.argv:\n    while True: sys.stdout.write('x' * 65536)\n"
+                               "time.sleep(0.5)\n"  # slow to read its input
                                "sys.stdout.write(sys.stdin.read())\n")
             program.chmod(0o755)
             commands = sbx.Sbx(str(program))

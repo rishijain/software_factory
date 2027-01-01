@@ -145,6 +145,13 @@ python3.12 factory/orchestrator build <project>
 FACTORY_REAL_SANDBOX=/path/to/rails/app python3.12 factory/orchestrator/tests/test_real_sandbox.py -v
 ```
 
+### The queue
+Add `- [ ] [<project>] <feature>` lines to `factory/queue.md`. A line is taken once the file has been unchanged for
+30 seconds and a slot is free (`jobs_at_once`, 3 by default); until then you can reword, reorder or delete it. Jobs
+you have answered get a slot first, then lines from the top. A line that can't start is left as it is, with the
+reason on the dashboard, and doesn't hold up those below. That includes a repeat of an unfinished job.
+**Pause new work** on the dashboard stops new lines only, and stays on across restarts.
+
 While it runs it serves a dashboard at http://localhost:8765 (`dashboard_port` in `factory/config.json`), to this
 machine only. It shows jobs, verdicts, reasons, next steps and queue lines not yet started. Open a job to decide:
 

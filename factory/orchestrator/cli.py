@@ -3,7 +3,6 @@ import argparse
 import logging
 import shlex
 import time
-from functools import partial
 from pathlib import Path
 
 import agents
@@ -76,24 +75,25 @@ def build(home, project):
 
 
 def serve(home, fake):
-    """The background process: run jobs until told to stop."""
+    """The background process: give slots to jobs until told to stop."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     with host.running(home):
         build_templates(home).forget_failures()  # a start is a chance to try failed builds again
         runner = build_runner(home, fakes.FakeAgents(), fakes.FakeSandboxes()) if fake else real_runner(home)
         port = runner.settings.dashboard_port
-        dashboard.serve(home, port, partial(getattr, runner, "current"), runner.decide)
+        dashboard.serve(home, port, runner.running, runner.decide, runner.pause)
         log.info("started%s; dashboard at %s", ", with fake agents and sandboxes" if fake else "", dashboard.url(port))
         try:
             while True:
                 try:
-                    busy = runner.run_next()
+                    busy = runner.start_next()
                 except Exception:  # a broken queue or registry must not end the orchestrator
                     log.exception("could not take work")
                     busy = False
                 if not busy:
                     time.sleep(1)
         except host.Stop:
+            runner.shut_down()
             log.info("stopped")
 
 
@@ -101,12 +101,14 @@ def status(home):
     pid = host.running_pid(home)
     print(f"running (pid {pid}); dashboard: {dashboard.url(settings.load(home).dashboard_port)}" if pid
           else "not running")
-    for job in jobs.JobStore(home).all():
+    if jobs.paused(home):
+        print("new queue lines are paused; resume them on the dashboard")
+    found = jobs.JobStore(home).all()
+    for job in found:
         print(f"  {job['id']}  {job['stage']}" + (f"  ({job['note']})" if job["note"] else ""))
-    waiting = source.QueueSource(home)
-    waiting.next_item()
-    for line, why in waiting.skipped:
-        print(f"  not started: {line}  ({why})")
+    for line, _, why in source.QueueSource(home).pending(jobs.unfinished(found)):
+        if why:
+            print(f"  not started: {line}  ({why})")
     for project, template in templates.states(home).items():
         if template.get("status") == "failed":
             print(f"  held: {project}  ({template.get('note')}; log: {home / 'templates' / f'{project}.log'})")

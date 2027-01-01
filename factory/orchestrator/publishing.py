@@ -1,6 +1,7 @@
 """Publishing, from the orchestrator's own clones. This one is for projects without GitHub."""
 import os
 import tempfile
+import threading
 
 import gitcmd
 import guards
@@ -11,6 +12,9 @@ class PublishError(RuntimeError):
     pass
 
 
+_clones = threading.Lock()  # jobs of one project share a clone, and git can't fetch into it twice at once
+
+
 class LocalPublisher:
     """Commits the change in the orchestrator's clone and adds the factory/ branch to the engineer's repo."""
 
@@ -19,6 +23,10 @@ class LocalPublisher:
 
     def prepare(self, project):
         """Bring the orchestrator's clone up to date. Returns its path and the base commit."""
+        with _clones:
+            return self._prepare(project)
+
+    def _prepare(self, project):
         facts = source.projects(self.home)[project]
         clone = self.home / "clones" / project
         if not clone.is_dir():
@@ -29,6 +37,10 @@ class LocalPublisher:
 
     def publish(self, job, patch, message):
         """Returns the commit. A job published before gets a new commit on top of that one."""
+        with _clones:
+            return self._publish(job, patch, message)
+
+    def _publish(self, job, patch, message):
         facts = source.projects(self.home)[job["project"]]
         if gitcmd.github_origin(facts["path"]):
             raise PublishError("publishing to GitHub is not built yet (ticket 09)")

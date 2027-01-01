@@ -77,6 +77,7 @@ class Templates:
         self.recheck_seconds = recheck_seconds
         self.folder = home / "templates"
         self._held = {}  # project -> (when last checked, why)
+        self.in_use = lambda: ()  # tags that running jobs still start sandboxes from
 
     def forget_failures(self):
         """A failed build is tried again when what goes into it changes, or at the next start."""
@@ -197,7 +198,7 @@ class Templates:
         """Drop earlier builds of the same thing. Only tags this program made."""
         name = tag.split(":")[0]
         for other in self.sbx.templates():
-            if other != tag and re.fullmatch(re.escape(name) + r":[0-9a-f]{12}", other):
+            if other != tag and other not in self.in_use() and re.fullmatch(re.escape(name) + r":[0-9a-f]{12}", other):
                 try:
                     self.sbx.remove_template(other, log=output)
                 except sandbox_cli.SbxError as error:

@@ -11,6 +11,7 @@ import time
 
 import agents as calling
 import guards
+import source
 import templates
 
 log = logging.getLogger("orchestrator")
@@ -62,6 +63,30 @@ class Refused(ValueError):
     """A decision that can't be taken, with why, for the engineer."""
 
 
+class Shutdown(BaseException):
+    """The orchestrator is stopping. Not an Exception, so that no step's error handling swallows it."""
+
+
+class Slot:
+    """A place for one running job."""
+
+    def __init__(self, template=None):
+        self.template = template
+        self.halt = None  # "stop" or "reject", asked for its job
+        self.live = set()  # its job's sandboxes
+
+
+def unfinished(jobs):
+    """{what a job is for: its id} for the jobs that are not over."""
+    return {source.key(job.get("project"), job.get("feature", "")): job["id"]
+            for job in jobs if job.get("stage") not in FINAL}
+
+
+def paused(home):
+    """Whether the engineer has stopped new queue lines from starting. A file, so that a restart keeps it."""
+    return (home / "paused").exists()
+
+
 class JobStore:
     def __init__(self, home, on_save=None):
         self.root = home / "jobs"
@@ -99,56 +124,88 @@ class JobStore:
 
 
 class Runner:
-    def __init__(self, home, settings, source, agents, sandboxes, publisher, on_save=None, templates=None):
+    def __init__(self, home, settings, queue, agents, sandboxes, publisher, on_save=None, templates=None):
+        self.home = home
         self.settings = settings
-        self.source = source
+        self.source = queue
         self.agents = agents
         self.sandboxes = sandboxes
         self.publisher = publisher
         self.templates = templates  # none with fake sandboxes
         self.store = JobStore(home, on_save)
-        self.current = None  # the id of the job being run now
-        self._halt = None  # "stop" or "reject", asked for the current job
-        self._live = set()  # the current job's sandboxes
+        if templates:
+            templates.in_use = self._templates_in_use
+        self.slots = {}  # job id -> Slot, for the jobs running now
+        self._stopping = False
         self._lock = threading.RLock()  # decisions arrive on the dashboard's threads
 
     # ---- taking work ----
-    def run_next(self):
-        """Drive one job until it stops: one that waits for a slot again, else the next queue line.
+    def running(self):
+        """The ids of the jobs being run now."""
+        with self._lock:
+            return set(self.slots)
 
-        False if there is neither.
-        """
-        job = self._claim_answered()
+    def _templates_in_use(self):
+        with self._lock:
+            return {slot.template for slot in self.slots.values() if slot.template}
+
+    def run_next(self):
+        """Drive one job until it stops, here and now. False if there is none to take."""
+        job = self.claim()
         if job:
-            self.run_job(job)
-            return True
+            self._work(job)
+        return bool(job)
+
+    def start_next(self):
+        """If a slot is free, start a job in it, in the background. False if nothing was started."""
+        if len(self.running()) >= self.settings.jobs_at_once:
+            return False
+        job = self.claim()
+        if job:
+            threading.Thread(target=self._work, args=(job,), name=job["id"], daemon=True).start()
+        return bool(job)
+
+    def claim(self):
+        """Give a slot to a job that waits for one again, else to the next queue line. None if there is neither.
+
+        For one caller at a time: only the dispatcher takes work.
+        """
+        return self._claim_answered() or self._claim_line()
+
+    def _claim_line(self):
+        if paused(self.home):
+            return None
         item, template = self._next_item()
         if not item:
-            return False
-        job_id = self.store.claim_id(item.text)
-        job = {"id": job_id, "project": item.project, "title": item.text, "feature": item.text,
-               "source": {"type": item.origin}, "branch": f"factory/{job_id}", "base_commit": None,
-               "stage": "queued", "next": "spec", "round": 0, "round_limit": self.settings.max_rounds,
-               "reviews": dict.fromkeys(calling.REVIEWERS, "pending"), "history": [], "decision": None,
-               "reason": None, "note": "", "created": now()}
-        if template:
-            job["template"] = template
+            return None
         with self._lock:
-            self.current, self._halt = job_id, None
+            if paused(self.home):  # asked for while a template was being built
+                return None
+            job_id = self.store.claim_id(item.text)
+            job = {"id": job_id, "project": item.project, "title": item.text, "feature": item.text,
+                   "source": {"type": item.origin}, "branch": f"factory/{job_id}", "base_commit": None,
+                   "stage": "queued", "next": "spec", "round": 0, "round_limit": self.settings.max_rounds,
+                   "reviews": dict.fromkeys(calling.REVIEWERS, "pending"), "history": [], "decision": None,
+                   "reason": None, "note": "", "created": now()}
+            if template:
+                job["template"] = template
+            self.slots[job_id] = Slot(template)
             self.store.save(job)
-        if not self.source.taken(item, job_id):  # the line changed under us: no job after all
-            with self._lock:
-                (self.store.folder(job_id) / "job.json").unlink()
-                self.store.folder(job_id).rmdir()
-                self.current = None
-            return True
-        self.run_job(job)
-        return True
+        marked = False
+        try:
+            marked = self.source.taken(item, job_id)
+        finally:
+            if not marked:  # the line changed under us: no job after all
+                with self._lock:
+                    (self.store.folder(job_id) / "job.json").unlink()
+                    self.store.folder(job_id).rmdir()
+                    del self.slots[job_id]
+        return job if marked else None
 
     def _claim_answered(self):
-        """The job that has waited longest since the engineer answered it, now the current one."""
+        """The job that has waited longest since the engineer answered it, now with a slot."""
         def waits(job):
-            return job and job.get("stage") == "queued" and job.get("answered")
+            return job and job.get("stage") == "queued" and job.get("answered") and job["id"] not in self.slots
 
         for job in sorted(filter(waits, self.store.all()), key=lambda job: job["answered"]):
             template = None
@@ -161,7 +218,7 @@ class Runner:
                 job = self.store.load(job["id"])  # it may have been rejected meanwhile
                 if not waits(job):
                     continue
-                self.current, self._halt = job["id"], None
+                self.slots[job["id"]] = Slot(template)
                 job["answered"] = None
                 if template:
                     job["template"] = template
@@ -169,10 +226,34 @@ class Runner:
             return job
         return None
 
+    def _work(self, job):
+        try:
+            self.run_job(job)
+        except Shutdown:
+            log.info("%s: interrupted", job["id"])
+        finally:
+            with self._lock:
+                self.slots.pop(job["id"], None)
+
+    def shut_down(self, seconds=25):
+        """End the running jobs' agents and wait for their sandboxes to be removed. The jobs stay where
+        they were."""
+        self._stopping = True
+        end = time.monotonic() + seconds
+        while self.running() and time.monotonic() < end:
+            with self._lock:
+                live = [sandbox for slot in self.slots.values() for sandbox in slot.live]
+            closing = [threading.Thread(target=sandbox.close, daemon=True) for sandbox in live]
+            for thread in closing:
+                thread.start()
+            for thread in closing:
+                thread.join(max(0, end - time.monotonic()))
+            time.sleep(0.2)
+
     def _next_item(self):
         """The first queued item whose project is not held, and the template to run it on."""
         held = set()
-        for item in self.source.usable():
+        for item in self.source.usable(unfinished(self.store.all())):
             if not self.templates:
                 return item, None
             if item.project not in held:
@@ -183,6 +264,15 @@ class Runner:
         return None, None
 
     # ---- the engineer's decisions ----
+    def pause(self, on):
+        """Stop new queue lines from starting, or let them again. Everything else carries on."""
+        with self._lock:
+            if on:
+                write(self.home / "paused", now() + "\n")
+            else:
+                (self.home / "paused").unlink(missing_ok=True)
+        log.info("the engineer %s new queue lines", "paused" if on else "resumed")
+
     def decide(self, job_id, action, note=""):
         """Apply one decision from the engineer, or raise Refused."""
         note = " ".join(str(note).split())
@@ -190,7 +280,8 @@ class Runner:
             job = self.store.load(job_id) if re.fullmatch(r"\d+-[a-z0-9-]+", job_id) else None
             if not job:
                 raise Refused("there is no such job")
-            running = self.current == job_id
+            slot = self.slots.get(job_id)
+            running = slot is not None
             if action not in choices(job, running):
                 raise Refused(f"{action!r} is not possible for this job now")
             if len(note) > LONGEST_NOTE:
@@ -199,10 +290,10 @@ class Runner:
                 raise Refused("write what should change")
             log.info("%s: the engineer chose %s", job_id, action)
             if running:  # the thread running it writes the outcome
-                halting = self._halt
-                self._halt = "reject" if "reject" in (action, halting) else "stop"
+                halting = slot.halt
+                slot.halt = "reject" if "reject" in (action, halting) else "stop"
                 if not halting:
-                    threading.Thread(target=self._halting, args=(job_id,), daemon=True).start()
+                    threading.Thread(target=self._halting, args=(job_id, slot), daemon=True).start()
                 return
             if action == "reject":
                 job.update(stage="rejected", decision="REJECT (human)", note="rejected by you", answered=None)
@@ -225,19 +316,21 @@ class Runner:
         before = path.read_text(encoding="utf-8") if path.is_file() else ""
         write(path, f"{before}## {now()}\n\n{note}\n\n")
 
-    def _halting(self, job_id):
+    def _halting(self, job_id, slot):
         """Stop the job's sandboxes until it has ended. Again and again, as a call that was just
         being made can start a stopped sandbox."""
         while True:
             with self._lock:
-                if self.current != job_id or not self._halt:
+                if self.slots.get(job_id) is not slot:
                     return
-                for sandbox in self._live:
+                for sandbox in slot.live:
                     sandbox.close()
             time.sleep(2)
 
-    def _check_halt(self):
-        if self._halt:
+    def _check_halt(self, job_id):
+        if self._stopping:
+            raise Shutdown
+        if self.slots[job_id].halt:
             raise NeedsHuman("stopped by you", "stopped")
 
     # ---- the life of one job ----
@@ -250,6 +343,8 @@ class Runner:
         except NeedsHuman as error:
             outcome = {"stage": "needs-human", "reason": error.reason, "note": str(error)}
         except Exception as error:  # never leave a job looking as if it were still running
+            if self._stopping:
+                raise Shutdown
             log.exception("%s: failed", job["id"])
             outcome = {"stage": "needs-human", "reason": "failed", "note": str(error)}
         self._finish(job, outcome)
@@ -258,27 +353,28 @@ class Runner:
     def _finish(self, job, outcome):
         """Record how the run ended and free the slot, in one go, so that no decision falls between."""
         with self._lock:
-            if self._halt == "reject":
+            halt = self.slots[job["id"]].halt
+            if halt == "reject":
                 outcome = {"stage": "rejected", "reason": None, "note": "rejected by you",
                            "decision": "REJECT (human)"}
-            elif self._halt and outcome["reason"] == "failed":
+            elif halt and outcome["reason"] == "failed":
                 outcome = {"stage": "needs-human", "reason": "stopped", "note": "stopped by you"}
             job.update(outcome)
             self.store.save(job)
-            self.current = self._halt = None
+            del self.slots[job["id"]]
 
     def _move(self, job, stage, **changes):
         job.update(stage=stage, note="", **changes)
         self.store.save(job)
 
-    def _step(self, name, work, reason="failed"):
+    def _step(self, job, name, work, reason="failed"):
         """One piece of work that succeeds, or is retried once with a fresh session."""
         for attempt in (1, 2):
-            self._check_halt()
+            self._check_halt(job["id"])
             try:
                 return work()
             except Exception as error:
-                self._check_halt()  # it failed because it was stopped
+                self._check_halt(job["id"])  # it failed because it was stopped
                 if attempt == 2:
                     raise NeedsHuman(f"{name} failed twice: {error}", reason)
                 log.warning("%s failed, retrying: %s", name, error)
@@ -286,7 +382,7 @@ class Runner:
     def _drive(self, job):
         """Do the job's steps from job["next"] on, until it is published."""
         folder = self.store.folder(job["id"])
-        clone, latest = self._step("preparing the clone", lambda: self.publisher.prepare(job["project"]))
+        clone, latest = self._step(job, "preparing the clone", lambda: self.publisher.prepare(job["project"]))
         job["base_commit"] = job["base_commit"] or latest
         with contextlib.ExitStack() as kept:  # the builder's sandbox lasts while there are rounds
             builder = None
@@ -300,7 +396,7 @@ class Runner:
             if job["next"] == "spec":
                 sandbox = the_builder()
                 self._move(job, "spec")
-                spec = self._step("spec", lambda: self._call("spec-writer", sandbox, job))["report"]
+                spec = self._step(job, "spec", lambda: self._call("spec-writer", sandbox, job))["report"]
                 write(folder / "spec.md", spec)
                 job.update(next="build", round=1)
             while job["next"] in ("build", "review"):
@@ -331,7 +427,7 @@ class Runner:
         folder = self.store.folder(job["id"])
         self._move(job, "build")
         try:
-            report = self._step("build", lambda: self._call(
+            report = self._step(job, "build", lambda: self._call(
                 "builder", sandbox, job, spec=read_text(folder / "spec.md"),
                 reviews=saved_reviews(folder, job["round"] - 1)))["report"]
             patch, shots = sandbox.staged_patch(), sandbox.screenshots()
@@ -361,7 +457,7 @@ class Runner:
         """Save what a builder that did not finish has done so far, as far as that can still be done."""
         folder = self.store.folder(job["id"])
         with self._lock:
-            self._live.discard(sandbox)  # no longer to be stopped
+            self.slots[job["id"]].live.discard(sandbox)  # no longer to be stopped
         try:
             self._keep_patch(clone, job, sandbox.salvage())
             self._save_screenshots(folder, sandbox.screenshots())
@@ -393,7 +489,7 @@ class Runner:
             with concurrent.futures.ThreadPoolExecutor(len(wanted)) as pool:
                 try:
                     running = {
-                        pool.submit(self._step, f"{kind} review",
+                        pool.submit(self._step, job, f"{kind} review",
                                     lambda kind=kind, facts=dict(job): self._call(f"reviewer-{kind}", sandbox, facts,
                                                                                   **inputs)): kind
                         for kind in wanted}
@@ -418,7 +514,7 @@ class Runner:
         folder = self.store.folder(job["id"])
         self._move(job, "approval")
         with self._sandbox(clone, job, saved_patch(folder)) as sandbox:
-            decision = self._step("approval", lambda: self._call(
+            decision = self._step(job, "approval", lambda: self._call(
                 "approver", sandbox, job, spec=read_text(folder / "spec.md"),
                 build=read_text(folder / "build.md"), reviews=saved_reviews(folder, job["round"])))
         write(folder / "decision.md", decision_text(decision))
@@ -436,7 +532,7 @@ class Runner:
         self._move(job, "approval")
         refuse_ci(self._change(clone, job))  # never pushed, however the job got here
         patch = saved_patch(self.store.folder(job["id"]))
-        job["commit"] = self._step("publishing", lambda: self.publisher.publish(
+        job["commit"] = self._step(job, "publishing", lambda: self.publisher.publish(
             job, patch, job.get("subject") or job["title"]), "publishing")
 
     def _call(self, role, sandbox, job, **inputs):
@@ -461,15 +557,15 @@ class Runner:
                 raise
             return sandbox
 
-        sandbox = self._step("creating a sandbox", create)
+        sandbox = self._step(job, "creating a sandbox", create)
         try:
             with self._lock:
-                self._live.add(sandbox)
-            self._check_halt()
+                self.slots[job["id"]].live.add(sandbox)
+            self._check_halt(job["id"])
             yield sandbox
         finally:
             with self._lock:
-                self._live.discard(sandbox)
+                self.slots[job["id"]].live.discard(sandbox)
             sandbox.remove()
 
 

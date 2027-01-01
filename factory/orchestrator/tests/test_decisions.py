@@ -162,7 +162,7 @@ class Decisions(FactoryCase):
 
     def test_the_dashboard_takes_decisions_only_from_its_own_page(self):
         self.rounds_used_up()
-        server = dashboard.serve(self.home, 0, lambda: self.runner.current, self.runner.decide)
+        server = dashboard.serve(self.home, 0, self.runner.running, self.runner.decide, self.runner.pause)
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         here = f"127.0.0.1:{server.server_address[1]}"

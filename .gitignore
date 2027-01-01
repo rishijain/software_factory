@@ -7,4 +7,5 @@ factory/clones/
 factory/templates/
 factory/orchestrator.lock
 factory/orchestrator.log
+factory/paused
 __pycache__/

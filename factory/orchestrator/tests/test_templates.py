@@ -198,7 +198,7 @@ class Holding(TemplateCase):
         self.assertRegex(job["template"], r"^factory-p-other:")
         self.assertIn("- [ ] [app] first", (self.home / "queue.md").read_text())
 
-        shown = dashboard.state(self.home, lambda: None)
+        shown = dashboard.state(self.home, set)
         self.assertEqual([("app", "failed", "app's build broke")],
                          [(t["project"], t["status"], t["note"]) for t in shown["templates"]])
         self.assertEqual("project held: its template could not be built", shown["waiting"][0]["why"])
@@ -206,7 +206,7 @@ class Holding(TemplateCase):
     def test_the_build_log_is_served(self):
         self.sbx.fail = "setup.sh"
         self.assertFalse(self.runner().run_next())
-        server = dashboard.serve(self.home, 0, lambda: None)
+        server = dashboard.serve(self.home, 0, set)
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         url = f"http://127.0.0.1:{server.server_address[1]}/api/templates/"

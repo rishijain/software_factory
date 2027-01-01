@@ -11,6 +11,7 @@ import threading
 import time
 
 import agents as calling
+import alerts as alerting
 import approvals as approving
 import ci
 import github as hub
@@ -155,9 +156,10 @@ def paused(home):
 
 
 class JobStore:
-    def __init__(self, home, on_save=None):
+    def __init__(self, home, on_save=None, alerts=None):
         self.root = home / "jobs"
         self.on_save = on_save
+        self.alerts = alerts  # none for those who only read
 
     def folder(self, job_id):
         return self.root / job_id
@@ -185,6 +187,8 @@ class JobStore:
 
     def save(self, job):
         job["updated"] = now()
+        if self.alerts:
+            self.alerts.job(job)
         write(self.folder(job["id"]) / "job.json", json.dumps(job, indent=2))
         if self.on_save:
             self.on_save(job)
@@ -192,7 +196,7 @@ class JobStore:
 
 class Runner:
     def __init__(self, home, settings, queue, agents, sandboxes, publisher, on_save=None, templates=None, limits=None,
-                 approvals=None):
+                 approvals=None, alerts=None):
         self.limits = limits or limiting.Limits(home, settings)
         self.home = home
         self.settings = settings
@@ -203,9 +207,11 @@ class Runner:
         self.templates = templates  # none with fake sandboxes
         self.approvals = approvals  # none with fake agents: they reach nothing
         self._ci_looked = {}  # project -> when its CI config was last read
-        self.store = JobStore(home, on_save)
+        self.alerts = alerts or alerting.Alerts()
+        self.store = JobStore(home, on_save, self.alerts)
         if templates:
             templates.in_use = self._templates_in_use
+            templates.failed = self.alerts.build_failed
         self.slots = {}  # job id -> Slot, for the jobs running now
         self._stopping = False
         self.ci_grace_seconds, self.base_seconds = CI_GRACE_SECONDS, BASE_SECONDS
@@ -485,6 +491,7 @@ class Runner:
                 continue  # shown with its build log; tried again once it builds
             except Exception as error:
                 log.warning("%s: can't verify its commands yet: %s", project, error)
+                self.alerts.failure(error)
                 continue
             with self._lock:
                 self.slots[job_id] = Slot(template)
@@ -509,6 +516,7 @@ class Runner:
         except (Shutdown, Waiting):
             pass  # tried again later
         except Exception as error:
+            self.alerts.failure(error)
             if not (self._stopping or self.slots[job["id"]].cut_off):
                 log.warning("%s: could not verify its commands: %s", project, error)
                 with self._lock:
@@ -625,6 +633,7 @@ class Runner:
                     self._look_at(job)
             except Exception as error:  # looked at again next time
                 log.warning("%s: could not check on its published change: %s", job["id"], error)
+                self.alerts.failure(error)
         self._look_at_bases()
         self._look_at_ci_config()
 
@@ -641,6 +650,7 @@ class Runner:
                 self.approvals.read_ci(project)
             except Exception as error:
                 log.warning("%s: could not read its CI config: %s", project, error)
+                self.alerts.failure(error)
 
     def _look_at_running(self, job):
         """Merging or closing a pull request stops the work being done on it."""
@@ -806,6 +816,7 @@ class Runner:
                     self._mark_base(project, latest, self.publisher.github.checks(repo, latest))
             except Exception as error:
                 log.warning("%s: could not read its base branch's CI: %s", project, error)
+                self.alerts.failure(error)
 
     def _mark_base(self, project, commit, checks):
         red, state = ci.names(checks), ci.overall(checks)
@@ -815,6 +826,7 @@ class Runner:
             if red:
                 if project not in marked:
                     log.warning("%s: its base branch is red: %s", project, ", ".join(red))
+                    self.alerts.red_base(project, red)
                 marked[project] = {"commit": commit, "checks": red}
             elif state not in (None, "pending"):
                 marked.pop(project, None)
@@ -1024,6 +1036,7 @@ class Runner:
                 self._check_halt(job["id"])  # it failed because it was stopped
                 if claude:
                     self._check_limit()
+                self.alerts.failure(error)
                 if host.slept_since(before):
                     log.warning("%s was cut off by sleep, running it again: %s", name, error)
                     continue

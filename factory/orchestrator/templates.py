@@ -78,6 +78,7 @@ class Templates:
         self.folder = home / "templates"
         self._held = {}  # project -> (when last checked, why)
         self.in_use = lambda: ()  # tags that running jobs still start sandboxes from
+        self.failed = lambda project, note: None  # told of each new failure to build
 
     def forget_failures(self):
         """A failed build is tried again when what goes into it changes, or at the next start."""
@@ -139,6 +140,7 @@ class Templates:
             note = str(error)
             if (known.get("status"), known.get("fingerprint"), known.get("note")) != ("failed", key, note):
                 log.warning("%s is held: %s", project, note)
+                self.failed(project, note)
                 # keep the build's output if it got that far
                 started = states(self.home).get(project, {}).get("status") == "building"
                 with open(self.folder / f"{project}.log", "a" if started else "w", encoding="utf-8") as output:

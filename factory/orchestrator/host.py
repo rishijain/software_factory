@@ -1,5 +1,5 @@
-"""Everything that depends on the Mac: running in the background, being restarted after a crash, and noticing
-sleep. (Alerts and keep-awake come later.)"""
+"""Everything that depends on the Mac: running in the background, being restarted after a crash, noticing
+sleep, keeping awake and showing notifications."""
 import contextlib
 import fcntl
 import logging
@@ -64,6 +64,42 @@ def slept_since(before):
     return wall - awake > SLEPT_SECONDS
 
 
+# The words are arguments to the script, never part of it: they may come from agents.
+_NOTIFY = ("osascript", "-e", "on run argv", "-e", "display notification (item 2 of argv) with title (item 1 of argv)",
+           "-e", "end run", "--")
+
+
+def _spawn(command):
+    """Start one of the Mac's tools and leave it to itself. None if it can't be run."""
+    try:
+        return subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+    except OSError as error:
+        log.warning("can't run %s: %s", command[0], error)
+        return None
+
+
+def notify(title, message):
+    """Show a Mac notification, without waiting for it."""
+    _spawn([*_NOTIFY, title, message])
+
+
+class KeepAwake:
+    """While on, a plugged-in Mac does not sleep. On battery it sleeps as usual."""
+
+    def __init__(self):
+        self._holder = None
+
+    def set(self, on):
+        if on and (self._holder is None or self._holder.poll() is not None):
+            # -s holds only on mains power; -w lets go if this process ends without doing so itself.
+            self._holder = _spawn(["caffeinate", "-s", "-w", str(os.getpid())])
+        elif not on and self._holder:
+            self._holder.terminate()
+            self._holder.wait()
+            self._holder = None
+
+
 @contextlib.contextmanager
 def working(home):
     """For the worker's whole life. Yields whether the last one ended without being asked to: its interrupted
@@ -121,8 +157,9 @@ def running(home):
         yield lock
 
 
-def supervise(home, command):
-    """Run the worker, and run it again if it crashes: until it is told to stop, or has crashed too often."""
+def supervise(home, command, notify=None):
+    """Run the worker, and run it again if it crashes: until it is told to stop, or has crashed too often.
+    `notify(title, message)` is told if it gives up."""
     asked, child = False, None
 
     def stop(*_):
@@ -152,6 +189,8 @@ def supervise(home, command):
                            f"last: {why}. See {log_file(home)}")
                 _gave_up_file(home).write_text(message + "\n", encoding="utf-8")
                 log.error("%s", message)
+                if notify:
+                    notify("Factory: stopped", message)
                 return 1
             log.error("crashed (%s); starting again", why)
             time.sleep(1)

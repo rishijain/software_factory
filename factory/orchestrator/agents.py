@@ -54,6 +54,10 @@ class RunCapReached(AgentError):
     """A run on an API key spent all that one run may. It is not tried again."""
 
 
+class SignInFailed(AgentError):
+    """Claude refused the credential, so every other run will fail too."""
+
+
 def _fits(value, schema):
     if "enum" in schema:
         return value in schema["enum"]
@@ -181,6 +185,9 @@ class RealAgents:
         self._keep(job, role, output)
         result = _result(output)
         self._heed(job, role, output, result, reserved)
+        if result.get("is_error") is not False and (result.get("api_error_status") == 401
+                or str(result.get("result", "")).startswith("Failed to authenticate")):
+            raise SignInFailed(f"{role}: {str(result.get('result', ''))[:300]}")
         if failure:
             reason = result.get("result")
             raise AgentError(f"{role}: {reason}" if reason else str(failure))

@@ -169,6 +169,13 @@ machine only. It shows jobs, verdicts, reasons, next steps and queue lines not y
 
 A subtask already committed to its track's branch has no Reject.
 
+### Notifications and keep-awake
+A Mac notification says when a job needs you, when it is `ready` (for a pull request, once CI passes or there is
+none; a cancelled CI run says nothing), when a project's template fails to build, when a base branch turns red, and
+when the whole factory is stuck: a sign-in that stopped working, work it can't take, or 3 crashes. Allow
+notifications for Script Editor in System Settings if none appear. While a job is running, a plugged-in Mac is kept
+awake (`caffeinate`); on battery it sleeps as usual. `start --fake` does neither.
+
 ### Tracks
 Subtasks indented under a parent (`- [ ] [app] Checkout`, then `  - [ ] add cart page`) make a track, written
 `→ track checkout` on the parent. They run one at a time, each on top of the last, on one branch and pull request.

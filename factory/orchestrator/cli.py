@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 import agents
+import alerts
 import approvals
 import dashboard
 import fakes
@@ -30,13 +31,16 @@ log = logging.getLogger("orchestrator")
 WATCH_SECONDS = 30  # how often published work is checked for a merge
 
 
-def build_runner(home, agents, sandboxes, templates=None, github=None, approve=False):
-    """`approve`: projects need the engineer's approval, as they do whenever agents are real."""
+def build_runner(home, agents, sandboxes, templates=None, github=None, approve=False,
+                 notify=None):
+    """`approve`: projects need the engineer's approval, as they do whenever agents are real.
+    `notify(title, message)`: how the engineer is told things."""
     loaded = settings.load(home)
     publisher = publishing.Publisher(home, github)
     return jobs.Runner(home, loaded, source.QueueSource(home), agents, sandboxes, publisher, templates=templates,
                        approvals=approvals.Approvals(home, publisher) if approve else None,
-                       limits=getattr(agents, "limits", None) or limits.Limits(home, loaded))
+                       limits=getattr(agents, "limits", None) or limits.Limits(home, loaded),
+                       alerts=alerts.Alerts(notify))
 
 
 def build_templates(home):
@@ -44,11 +48,12 @@ def build_templates(home):
                                settings.load(home).sandbox_memory)
 
 
-def real_runner(home):
+def real_runner(home, notify=None):
     loaded = settings.load(home)
     return build_runner(home, agents.RealAgents(home, loaded),
                         sandboxes.SbxSandboxes(home, sbx.Sbx(), loaded.sandbox_memory),
-                        templates=build_templates(home), github=github.GitHub(), approve=True)
+                        templates=build_templates(home), github=github.GitHub(), approve=True,
+                        notify=notify)
 
 
 def refusal(home, commands):
@@ -135,13 +140,22 @@ def watch(runner):
         time.sleep(WATCH_SECONDS)
 
 
+def keep_awake(runner):
+    awake = host.KeepAwake()
+    while True:
+        awake.set(bool(runner.running()))
+        time.sleep(1)
+
+
 def serve(home, fake):
     """The worker: give slots to jobs until told to stop. `run` supervises it."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     supervisor = os.getppid()
     with host.working(home) as crashed:
         build_templates(home).forget_failures()  # a start is a chance to try failed builds again
-        runner = build_runner(home, fakes.FakeAgents(), fakes.FakeSandboxes()) if fake else real_runner(home)
+        # with fakes there is nothing worth telling anyone about, or staying awake for
+        runner = (build_runner(home, fakes.FakeAgents(), fakes.FakeSandboxes()) if fake
+                  else real_runner(home, host.notify))
         port = runner.settings.dashboard_port
         try:
             runner.recover(crashed)  # before the dashboard, which takes decisions
@@ -150,11 +164,14 @@ def serve(home, fake):
             log.info("started%s; dashboard at %s", ", with fake agents and sandboxes" if fake else "",
                      dashboard.url(port))
             threading.Thread(target=watch, args=(runner,), daemon=True).start()
+            if not fake:
+                threading.Thread(target=keep_awake, args=(runner,), daemon=True).start()
             while os.getppid() == supervisor:
                 try:
                     busy = runner.start_next()
-                except Exception:  # a broken queue or registry must not end the orchestrator
+                except Exception as error:  # a broken queue or registry must not end the orchestrator
                     log.exception("could not take work")
+                    runner.alerts.stuck("work", f"it can't take work: {error}")
                     busy = False
                 if not busy:
                     time.sleep(1)
@@ -225,7 +242,8 @@ def main(argv):
             port = settings.load(home).dashboard_port  # fail here, where the engineer can see it
             options = ["--fake"] if args.fake else []
             if args.command == "run":
-                return host.supervise(home, host.command_line(home, "work", options))
+                return host.supervise(home, host.command_line(home, "work", options),
+                                      None if args.fake else host.notify)
             elif not host.running_pid(home) and not dashboard.port_is_free(port):
                 print(f"Port {port} is in use. Stop what is using it, or set dashboard_port in config.json.")
                 return 1

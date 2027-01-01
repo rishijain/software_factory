@@ -42,6 +42,7 @@ def load(home):
             kinds = (int, float) if name.endswith("usd_limit") else int
             ok = (value is None and field.default is None) or (
                 isinstance(value, kinds) and not isinstance(value, bool) and value > 0)
+            ok = ok and not (name == "dashboard_port" and value > 65535)
         if not ok:
             raise SettingsError(f"config.json: bad value for {name}: {value!r}")
     return Settings(**given)

@@ -69,6 +69,7 @@ class Runner:
         self.sandboxes = sandboxes
         self.publisher = publisher
         self.store = JobStore(home, on_save)
+        self.current = None  # the id of the job being run now
 
     # ---- taking work ----
     def run_next(self):
@@ -76,7 +77,7 @@ class Runner:
         item = self.source.next_item()
         if not item:
             return False
-        job_id = self.store.claim_id(item.text)
+        job_id = self.current = self.store.claim_id(item.text)
         job = {"id": job_id, "project": item.project, "title": item.text, "feature": item.text,
                "source": {"type": item.origin}, "branch": f"factory/{job_id}", "base_commit": None,
                "stage": "queued", "round": 0, "round_limit": self.settings.max_rounds,

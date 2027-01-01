@@ -6,9 +6,9 @@
 
 **Blocked by:** 02 (One queue line becomes a ready job, with fakes)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Served by the orchestrator on the configured port, reachable from this machine only, with no login
-- [ ] Shows jobs, states, verdicts per round, reasons and next steps
-- [ ] Sends requests to the orchestrator and edits no files
-- [ ] Agent text is shown as text, never as HTML or script
+- [x] Served by the orchestrator on the configured port, reachable from this machine only, with no login
+- [x] Shows jobs, states, verdicts per round, reasons and next steps
+- [x] Sends requests to the orchestrator and edits no files
+- [x] Agent text is shown as text, never as HTML or script

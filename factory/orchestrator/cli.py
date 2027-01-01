@@ -2,8 +2,10 @@
 import argparse
 import logging
 import time
+from functools import partial
 from pathlib import Path
 
+import dashboard
 import fakes
 import host
 import jobs
@@ -24,7 +26,9 @@ def serve(home):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     with host.running(home):
         runner = build_runner(home, fakes.FakeAgents(), fakes.FakeSandboxes())
-        log.info("started, with fake agents and sandboxes")
+        port = runner.settings.dashboard_port
+        dashboard.serve(home, port, partial(getattr, runner, "current"))
+        log.info("started, with fake agents and sandboxes; dashboard at %s", dashboard.url(port))
         try:
             while True:
                 try:
@@ -40,7 +44,8 @@ def serve(home):
 
 def status(home):
     pid = host.running_pid(home)
-    print(f"running (pid {pid})" if pid else "not running")
+    print(f"running (pid {pid}); dashboard: {dashboard.url(settings.load(home).dashboard_port)}" if pid
+          else "not running")
     for job in jobs.JobStore(home).all():
         print(f"  {job['id']}  {job['stage']}" + (f"  ({job['note']})" if job["note"] else ""))
     waiting = source.QueueSource(home)
@@ -64,11 +69,15 @@ def main(argv):
                 print("Real agents and sandboxes are not built yet (ticket 05). To try the job life with fakes, "
                       "which commits a made-up file to a factory/ branch, add --fake.")
                 return 1
-            settings.load(home)  # fail here, where the engineer can see it
+            port = settings.load(home).dashboard_port  # fail here, where the engineer can see it
             if args.command == "run":
                 serve(home)
+            elif not host.running_pid(home) and not dashboard.port_is_free(port):
+                print(f"Port {port} is in use. Stop what is using it, or set dashboard_port in config.json.")
+                return 1
             else:
-                print(f"started (pid {host.start(home, ['--fake'])})")
+                pid = host.start(home, ["--fake"])
+                print(f"started (pid {pid}); dashboard: {dashboard.url(port)}")
         elif args.command == "stop":
             print("stopped" if host.stop(home) else "not running")
         else:

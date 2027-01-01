@@ -1,11 +1,14 @@
 """The whole job life with a fake agent and fake sandbox, on real throwaway git repos."""
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -13,6 +16,7 @@ PROGRAM = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROGRAM))
 
 import cli  # noqa: E402
+import dashboard  # noqa: E402
 import fakes  # noqa: E402
 import gitcmd  # noqa: E402
 import settings  # noqa: E402
@@ -155,7 +159,88 @@ class Settings(FactoryCase):
                 settings.load(self.home)
 
 
+class Dashboard(FactoryCase):
+    def setUp(self):
+        super().setUp()
+        self.active = None
+        server = dashboard.serve(self.home, 0, lambda: self.active)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.port = server.server_address[1]
+
+    def get(self, path, host=None, method="GET"):
+        request = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", method=method)
+        if host:
+            request.add_header("Host", host)
+        try:
+            with urllib.request.urlopen(request) as response:
+                return response.status, response.headers, response.read().decode()
+        except urllib.error.HTTPError as error:
+            with error:
+                return error.code, error.headers, error.read().decode()
+
+    def state(self):
+        return json.loads(self.get("/api/state")[2])
+
+    def test_jobs_rounds_reasons_and_next_steps(self):
+        self.run_one(reviewer_ux=[CHANGES])
+        job, = self.state()["jobs"]
+        self.assertEqual(("ready", 2), (job["stage"], job["round"]))
+        self.assertEqual(["CHANGES", "PASS"], [verdicts["ux"] for verdicts in job["rounds"]])
+        self.assertIn(f"git -C {self.repo} merge factory/001-add-a-thing", job["next_steps"])
+        self.assertIn("round-2/review-ux.md", job["files"])
+
+    def test_why_a_job_needs_a_human(self):
+        self.run_one(approver=[ESCALATE])
+        job, = self.state()["jobs"]
+        self.assertEqual("look at the schema", job["note"])
+        self.assertIn("decision", job["next_steps"])
+
+    def test_queue_lines_not_started(self):
+        self.queue("- [ ] [app] later", "- [ ] [nope] x")
+        self.assertEqual(["waiting for the job before it", "unknown project 'nope'"],
+                         [waiting["why"] for waiting in self.state()["waiting"]])
+
+    def test_a_job_nobody_is_running_says_so(self):
+        job = self.run_one()
+        path = self.home / "jobs" / job["id"] / "job.json"
+        path.write_text(json.dumps({**job, "stage": "build"}))
+        self.assertTrue(self.state()["jobs"][0]["interrupted"])
+        self.active = job["id"]
+        self.assertFalse(self.state()["jobs"][0]["interrupted"])
+
+    def test_agent_text_is_only_ever_plain_text(self):
+        job = self.run_one(spec_writer=[{"report": "<script>alert(1)</script>"}])
+        status, headers, body = self.get(f"/api/jobs/{job['id']}/files/spec.md")
+        self.assertEqual((200, "text/plain; charset=utf-8", "nosniff"),
+                         (status, headers["Content-Type"], headers["X-Content-Type-Options"]))
+        self.assertIn("<script>", body)
+        self.assertIn("script-src 'self';", self.get("/")[1]["Content-Security-Policy"])
+        script = (PROGRAM / "dashboard" / "app.js").read_text()
+        for unsafe in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("):
+            self.assertNotIn(unsafe, script)
+
+    def test_only_the_page_and_job_documents_are_served(self):
+        job = self.run_one()
+        for path in (f"/api/jobs/{job['id']}/files/job.json", f"/api/jobs/{job['id']}/files/../../config.json",
+                     "/api/jobs/../files/spec.md", "/projects.json", "/../cli.py"):
+            self.assertEqual(404, self.get(path)[0], path)
+
+    def test_only_this_machine_and_only_reading(self):
+        self.assertEqual(200, self.get("/", host=f"localhost:{self.port}")[0])
+        self.assertEqual(403, self.get("/api/state", host=f"attacker.example:{self.port}")[0])
+        self.assertEqual(501, self.get("/api/state", method="POST")[0])
+        self.assertEqual("127.0.0.1", dashboard.ADDRESS)
+
+
 class Commands(FactoryCase):
+    def setUp(self):
+        super().setUp()
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            self.port = probe.getsockname()[1]
+        (self.home / "config.json").write_text(json.dumps({"dashboard_port": self.port}))
+
     def command(self, *args, python=sys.executable):
         return subprocess.run([python, str(PROGRAM), *args, "--home", str(self.home)],
                               capture_output=True, text=True, timeout=60)
@@ -172,8 +257,18 @@ class Commands(FactoryCase):
             time.sleep(0.1)
         self.assertIn("running (pid", out)
         self.assertIn("001-add-a-thing  ready", out)
+        with urllib.request.urlopen(f"http://localhost:{self.port}/api/state") as response:
+            self.assertEqual("ready", json.load(response)["jobs"][0]["stage"])
         self.assertEqual("stopped", self.command("stop").stdout.strip())
         self.assertIn("not running", self.command("status").stdout)
+
+    def test_start_says_when_the_port_is_taken(self):
+        with socket.socket() as other:
+            other.bind(("127.0.0.1", self.port))
+            other.listen()
+            done = self.command("start", "--fake")
+        self.assertEqual(1, done.returncode)
+        self.assertIn("in use", done.stdout)
 
     def test_start_needs_fake_for_now(self):
         done = self.command("start")

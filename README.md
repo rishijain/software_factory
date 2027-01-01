@@ -128,6 +128,10 @@ python3.12 factory/orchestrator status
 python3.12 factory/orchestrator stop
 python3.12 -m unittest discover -s factory/orchestrator/tests
 ```
+While it runs it serves a dashboard at http://localhost:8765 (`dashboard_port` in `factory/config.json`), to this
+machine only. It shows jobs, verdicts, reasons, next steps and queue lines not yet started; it can't change anything
+yet. The old `factory/dashboard.py` uses the same port, so don't run both.
+
 It logs to `factory/orchestrator.log`. A job that `stop` interrupts is not resumed yet.
 
 ## Toward GitHub

@@ -1,0 +1,132 @@
+"""The dashboard: served by the orchestrator, to this machine only. It changes nothing.
+
+Job documents are written by agents, so they are only ever served as plain text, and the page puts
+everything on screen as text.
+"""
+import json
+import re
+import shlex
+import socket
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import jobs
+import source
+
+ADDRESS = "127.0.0.1"
+PAGE = Path(__file__).parent / "dashboard"
+ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
+          "/style.css": ("style.css", "text/css")}
+DOCUMENT = re.compile(r"spec\.md|build\.md|decision\.md|round-\d+/review-(security|ux|ui|code)\.md")
+DOCUMENT_URL = re.compile(r"/api/jobs/(\d+-[a-z0-9-]+)/files/(.+)")
+LARGEST_DOCUMENT = 500_000
+WORKING = ("queued", "spec", "build", "review", "approval")
+HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+                               "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control": "no-store",
+}
+
+
+def port_is_free(port):
+    with socket.socket() as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind((ADDRESS, port))
+        except OSError:
+            return False
+    return True
+
+
+def url(port):
+    return f"http://localhost:{port}"
+
+
+def state(home, active):
+    """Everything the page shows. `active` returns the id of the job being run right now, if any."""
+    before = active()
+    store = jobs.JobStore(home)
+    found, problem = store.all(), None
+    running = {before, active()}  # a job that started or finished while reading is not "interrupted"
+    try:
+        registry = source.projects(home)
+        waiting = source.QueueSource(home).pending()
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        registry, waiting, problem = {}, [], f"Can't read the queue or projects.json: {error}"
+    return {"jobs": [_job(store.folder(job["id"]), job, registry, running) for job in found],
+            "waiting": [{"line": line, "why": why or "waiting for the job before it"} for line, why in waiting],
+            "problem": problem}
+
+
+def _job(folder, job, registry, running):
+    stage, rounds = job.get("stage"), [*job.get("history", [])]
+    if job.get("round", 0) > len(rounds):
+        rounds.append(job.get("reviews", {}))
+    interrupted = stage in WORKING and job["id"] not in running
+    note = job.get("note", "")
+    if interrupted:
+        note = "Stopped partway. Resuming is not built yet (ticket 12)."
+    names = ["spec.md", "build.md"] + [f"round-{n}/review-{kind}.md" for n in range(1, job.get("round", 0) + 1)
+                                       for kind in ("security", "ux", "ui", "code")] + ["decision.md"]
+    return {**{key: job.get(key) for key in ("id", "project", "title", "round", "round_limit", "decision",
+                                              "branch", "updated")},
+            "stage": stage, "note": note, "interrupted": interrupted, "rounds": rounds,
+            "files": [name for name in names if (folder / name).is_file()],
+            "next_steps": _next_steps(job, registry)}
+
+
+def _next_steps(job, registry):
+    if job.get("stage") == "needs-human":
+        return ("Read the reason, the reviews and the decision. "
+                "Approving or sending back from here is not built yet (ticket 06).")
+    path = (registry.get(job.get("project")) or {}).get("path")
+    if job.get("stage") == "ready" and path and job.get("branch"):
+        return (f"The change is committed to {job['branch']}. Nothing was merged. To merge it:\n"
+                f"git -C {shlex.quote(path)} merge {shlex.quote(job['branch'])}")
+    return None
+
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        # Refuse other host names, so that a web page elsewhere can't read this through DNS tricks.
+        port = self.server.server_address[1]
+        if self.headers.get("Host") not in (f"localhost:{port}", f"{ADDRESS}:{port}"):
+            return self._send(403, "local requests only")
+        path = self.path.split("?")[0]
+        document = DOCUMENT_URL.fullmatch(path)
+        if path in ASSETS:
+            name, kind = ASSETS[path]
+            self._send(200, (PAGE / name).read_bytes(), kind)
+        elif path == "/api/state":
+            self._send(200, json.dumps(state(self.server.home, self.server.active)), "application/json")
+        elif document and DOCUMENT.fullmatch(document[2]):
+            try:
+                with open(self.server.home / "jobs" / document[1] / document[2], "rb") as file:
+                    self._send(200, file.read(LARGEST_DOCUMENT))
+            except OSError:
+                self._send(404, "no such file")
+        else:
+            self._send(404, "not found")
+
+    def _send(self, status, body, kind="text/plain"):
+        data = body if isinstance(body, bytes) else body.encode()
+        self.send_response(status)
+        for name, value in HEADERS.items():
+            self.send_header(name, value)
+        self.send_header("Content-Type", f"{kind}; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args):
+        pass  # the page asks every two seconds
+
+
+def serve(home, port, active):
+    """Start serving in the background and return the server."""
+    server = ThreadingHTTPServer((ADDRESS, port), Handler)
+    server.home, server.active = home, active
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server

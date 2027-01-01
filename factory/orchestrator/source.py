@@ -44,8 +44,20 @@ class QueueSource:
 
     def next_item(self):
         """The first line that can start, or None."""
-        lines = self._lines()
         self.skipped, found = [], None
+        for item, line, why in self._unchecked():
+            if why:
+                self.skipped.append((line, why))
+            elif not found:
+                found = item
+        return found
+
+    def pending(self):
+        """Every line not yet taken, with why it can't start (None if it only has to wait)."""
+        return [(line, why) for _, line, why in self._unchecked()]
+
+    def _unchecked(self):
+        lines = self._lines()
         for number, line in enumerate(lines):
             match = ITEM.match(line.rstrip())
             if not match:
@@ -57,11 +69,8 @@ class QueueSource:
                 why = "no project: write it as - [ ] [<project>] <feature>"
             else:
                 why = self._not_set_up(tag[1])
-            if why:
-                self.skipped.append((line.strip(), why))
-            elif not found:
-                found = Item(project=tag[1], text=tag[2].strip(), line=line.rstrip())
-        return found
+            item = None if why else Item(project=tag[1], text=tag[2].strip(), line=line.rstrip())
+            yield item, line.strip(), why
 
     def _not_set_up(self, name):
         registry = projects(self.home)

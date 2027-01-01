@@ -9,6 +9,7 @@
 **Status:** ready-for-agent
 
 - [ ] Only init remains of the `/factory` skill
+- [ ] The old `factory/dashboard.html` is replaced by the orchestrator's page, which ticket 03 put in `factory/orchestrator/dashboard/`
 - [ ] The replaced scripts, job id claiming and worktrees are gone, with their behaviour kept in the orchestrator
 - [ ] The README, policy, ignore rules and backlog notes describe the new flow
 - [ ] The untracked `orchestrator/` and `docs/` folders are left alone

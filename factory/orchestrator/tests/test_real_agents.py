@@ -22,6 +22,9 @@ import templates
 PNG = b"\x89PNG\r\n\x1a\nnot really"
 
 
+SOURCE = "/run/sandbox/source"
+
+
 class StandIn:
     def __init__(self, root):
         self.root = Path(root)
@@ -38,6 +41,9 @@ class StandIn:
         box = self.root / name
         box.mkdir()
         gitcmd.git(box, "clone", "-q", "--no-hardlinks", clone, "repo")
+        # As with real sbx: `origin` in the sandbox is the repo's own origin, which may not be reachable
+        # from inside. The repo itself is mounted at sandboxes.SOURCE.
+        gitcmd.git(box / "repo", "remote", "set-url", "origin", "https://unreachable.invalid/app.git")
         self.boxes[name] = {"clone": clone, "template": template, "hosts": [], "running": True}
 
     def allow(self, name, hosts, log=None):
@@ -59,7 +65,7 @@ class StandIn:
     def read(self, name, *command, stdin=b"", env=None, workdir=None, timeout=0, limit=0):
         box = self.boxes[name]
         here = lambda text: str(text).replace(sandboxes.SCRATCH, str(self.root / name / "scratch")) \
-            .replace(box["clone"], str(self.root / name / "repo"))
+            .replace(box["clone"], str(self.root / name / "repo")).replace(SOURCE, box["clone"])
         if "claude" in command:
             return self.claude(name, list(command), env, here)
         if command[0] == "find" or "find " in " ".join(map(str, command[:3])):  # macOS find has no -printf

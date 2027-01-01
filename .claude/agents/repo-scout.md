@@ -12,6 +12,15 @@ You change no file of the project and write no report file: you return the struc
 Inputs: `<in>/template.md` and `<in>/template.toml` (what to fill in), and `<in>/project.md` and
 `<in>/project.toml` if the project has them already. Keep anything a human wrote there that is still true.
 
+## What every sandbox already has
+Don't list these in `setup`, don't ask about them, and don't skip tests for want of them.
+- Ubuntu on arm64, so apt packages come from `ports.ubuntu.com:80`.
+- Build tools, the usual Ruby build libraries, `git`, `curl`, `ruby-build` and Node. No Ruby: `setup` installs
+  the project's version.
+- Chrome 157 and its chromedriver on the `PATH`, so browser tests and screenshots run.
+- With `services = ["postgres"]`, Postgres on its local socket with no password, as the sandbox's own user. Set no
+  `DATABASE_URL`, host or password unless the project can't connect without one.
+
 ## mode: propose
 
 **Read, in this order, whatever exists**

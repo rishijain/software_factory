@@ -21,6 +21,7 @@ import sbx as sandbox_cli
 log = logging.getLogger("orchestrator")
 
 CLAUDE_HOST = "api.anthropic.com"
+SOURCE = "/run/sandbox/source"  # where `sbx create --clone` mounts the repo it copies, read-only
 SCRATCH = "/tmp/factory"  # in the sandbox, outside the clone
 SCREENSHOTS = f"{SCRATCH}/screenshots"
 # The same patch whatever the sandbox's own Git settings say.
@@ -183,7 +184,8 @@ class SbxSandboxes:
             self.commands.create(name, job["template"], self.memory, clone=str(clone))
             self.commands.allow(name, [*declaration.job_hosts, f"{CLAUDE_HOST}:443"])
             # The base commit may only be a remote branch of the orchestrator's clone.
-            sandbox.git("fetch", "-q", "origin", "+refs/remotes/origin/*:refs/remotes/factory/*")
+            # Not from `origin`: in the sandbox that is the project's GitHub URL, which it can't reach.
+            sandbox.git("fetch", "-q", SOURCE, "+refs/remotes/origin/*:refs/remotes/factory/*")
             sandbox.git("checkout", "-q", "--detach", job["base_commit"])
         except BaseException:  # `stop` too: no sandbox is left behind
             sandbox.remove()

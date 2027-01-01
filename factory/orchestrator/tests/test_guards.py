@@ -159,7 +159,7 @@ class Jobs(GuardCase):
 
         patch = jobs.saved_patch(self.runner.store.folder(job["id"]))
         with self.assertRaisesRegex(publishing.PublishError, "CI config"):
-            publishing.LocalPublisher(self.home).publish(job, patch, "m")
+            publishing.Publisher(self.home).publish(job, patch, "m")
         self.assertEqual("", self.published())
 
         self.runner.decide(job["id"], "request-changes", "leave CI alone")

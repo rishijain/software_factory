@@ -57,7 +57,7 @@ class TemplateCase(base.FactoryCase):
                        "secret.rb": "code\n"})
         self.declare(self.home, "app")
         self.sbx = FakeSbx()
-        self.templates = templates.Templates(self.home, publishing.LocalPublisher(self.home), self.sbx,
+        self.templates = templates.Templates(self.home, publishing.Publisher(self.home), self.sbx,
                                              recheck_seconds=0)
 
     def commit(self, **files):

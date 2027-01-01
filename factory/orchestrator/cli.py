@@ -2,12 +2,14 @@
 import argparse
 import logging
 import shlex
+import threading
 import time
 from pathlib import Path
 
 import agents
 import dashboard
 import fakes
+import github
 import host
 import jobs
 import publishing
@@ -20,13 +22,16 @@ import templates
 log = logging.getLogger("orchestrator")
 
 
-def build_runner(home, agents, sandboxes, templates=None):
+WATCH_SECONDS = 30  # how often published work is checked for a merge
+
+
+def build_runner(home, agents, sandboxes, templates=None, github=None):
     return jobs.Runner(home, settings.load(home), source.QueueSource(home), agents, sandboxes,
-                       publishing.LocalPublisher(home), templates=templates)
+                       publishing.Publisher(home, github), templates=templates)
 
 
 def build_templates(home):
-    return templates.Templates(home, publishing.LocalPublisher(home), sbx.Sbx(),
+    return templates.Templates(home, publishing.Publisher(home), sbx.Sbx(),
                                settings.load(home).sandbox_memory)
 
 
@@ -34,7 +39,7 @@ def real_runner(home):
     loaded = settings.load(home)
     return build_runner(home, agents.RealAgents(home, loaded),
                         sandboxes.SbxSandboxes(home, sbx.Sbx(), loaded.sandbox_memory),
-                        templates=build_templates(home))
+                        templates=build_templates(home), github=github.GitHub())
 
 
 def refusal(home, commands):
@@ -74,6 +79,15 @@ def build(home, project):
     return 0
 
 
+def watch(runner):
+    while True:
+        try:
+            runner.watch()
+        except Exception:
+            log.exception("could not check on published work")
+        time.sleep(WATCH_SECONDS)
+
+
 def serve(home, fake):
     """The background process: give slots to jobs until told to stop."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
@@ -83,6 +97,7 @@ def serve(home, fake):
         port = runner.settings.dashboard_port
         dashboard.serve(home, port, runner.running, runner.decide, runner.pause)
         log.info("started%s; dashboard at %s", ", with fake agents and sandboxes" if fake else "", dashboard.url(port))
+        threading.Thread(target=watch, args=(runner,), daemon=True).start()
         try:
             while True:
                 try:

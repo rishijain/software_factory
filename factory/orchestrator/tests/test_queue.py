@@ -209,6 +209,8 @@ class Slots(QueueCase):
         runner = self.runner(self.agents)
         self.fill(runner)
         self.assertEqual(1, len(runner.running()))
+        self.agents.go.set()
+        until(lambda: not runner.running())  # or it would still be writing as the folder is removed
 
     def test_stopping_one_job_leaves_the_others(self):
         runner = self.runner(self.agents)

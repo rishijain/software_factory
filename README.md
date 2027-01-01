@@ -118,7 +118,7 @@ failed logs, at most `max_ci_fixes` times in a row (`config.json`). Other CI ser
 ## The orchestrator (being built)
 A program that takes work from `factory/queue.md` and runs each job by itself, replacing `/factory next`
 ([spec](.scratch/orchestrator/spec.md), [tickets](.scratch/orchestrator-build/issues/)). It runs real agents in
-Docker Sandboxes, so far only for projects without GitHub. Its agents no longer work with `/factory` on this
+Docker Sandboxes. Its agents no longer work with `/factory` on this
 branch; use `main` for that.
 
 It needs Python 3.11 or later; the one that comes with macOS is older:
@@ -160,7 +160,16 @@ machine only. It shows jobs, verdicts, reasons, next steps and queue lines not y
 | is running | Stop, Reject |
 | waits because the approver escalated or the review rounds are used up | Approve, Request changes, Reject |
 | waits because a step or publishing failed, or you stopped it | Retry (with an optional note), Reject |
-| is `ready` | Request changes (pushed as a new commit), Reject |
+| is `ready` | Request changes (pushed as a new commit), Reject (closes its pull request) |
+| is `ready` without GitHub | also Mark merged, for a squash merge |
+
+### Publishing
+A project is on GitHub if its repo's `origin` is, or `projects.json` names it (`"github": "owner/repo"`). The
+orchestrator clones it from GitHub, branches from GitHub's base branch, pushes `factory/<id>` and opens the pull
+request with the screenshots, using your signed-in `gh`. It runs no git in your working copy. Without GitHub it
+commits and adds the `factory/<id>` branch to your repo. Nothing is merged or force-pushed. The job is `ready` once
+published, and ends when you merge or close the pull request (checked every 30 seconds), or when the branch is in
+your base branch. With `start --fake`, nothing is sent to GitHub. CI is not watched yet (ticket 10).
 
 An answered job waits for a slot, ahead of new queue lines, and carries on from where it stopped. Your notes are in
 its `rework.md`, which the agents read. The old `factory/dashboard.py` uses the same port, so don't run both.

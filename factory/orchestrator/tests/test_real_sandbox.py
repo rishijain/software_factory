@@ -42,7 +42,7 @@ class RealSandbox(unittest.TestCase):
         (home / "projects" / f"{PROJECT}.toml").write_bytes(Path(declared).read_bytes())
         declaration = declarations.load(home, PROJECT)
 
-        commands, publisher = sbx.Sbx(), publishing.LocalPublisher(home)
+        commands, publisher = sbx.Sbx(), publishing.Publisher(home)
         builder = templates.Templates(home, publisher, commands)
         try:
             tag = builder.ensure(PROJECT)

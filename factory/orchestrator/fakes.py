@@ -1,4 +1,4 @@
-"""Stand-ins for agents and sandboxes, so the whole job life can run without Claude or Docker."""
+"""Stand-ins for agents, sandboxes and GitHub, so the whole job life can run without Claude, Docker or a network."""
 import shutil
 import tempfile
 
@@ -22,6 +22,39 @@ class FakeSandboxes:
         gitcmd.git(path, "clone", "-q", "--no-hardlinks", str(clone), ".")
         gitcmd.git(path, "checkout", "-q", "--detach", base_commit)
         return FakeSandbox(path, base_commit)
+
+
+class FakeGitHub:
+    """Pull requests kept in memory. `repository` is a local bare repo that takes the place of github.com's."""
+
+    def __init__(self, repository):
+        self.repository = str(repository)
+        self.pulls = {}  # url -> what was given, its state and its comments
+        self.failures = []  # exceptions for the next calls to `create`
+
+    def remote(self, repo, origin):
+        return self.repository
+
+    def find(self, repo, branch):
+        return next((url for url, pull in self.pulls.items()
+                     if (pull["repo"], pull["branch"], pull["state"]) == (repo, branch, "open")), None)
+
+    def create(self, repo, base, branch, title, body, shots):
+        if self.failures:
+            raise self.failures.pop(0)
+        url = f"https://github.com/{repo}/pull/{len(self.pulls) + 1}"
+        self.pulls[url] = {"repo": repo, "base": base, "branch": branch, "title": title, "body": body,
+                           "shots": [path.name for path in shots], "state": "open", "comments": []}
+        return url, None
+
+    def comment(self, url, body, shots):
+        self.pulls[url]["comments"].append((body, [path.name for path in shots]))
+
+    def state(self, url):
+        return self.pulls[url]["state"]
+
+    def close(self, url):
+        self.pulls[url]["state"] = "closed"
 
 
 class FakeAgents:

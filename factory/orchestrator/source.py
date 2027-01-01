@@ -8,8 +8,6 @@ import os
 import re
 import time
 
-import gitcmd
-
 ITEM = re.compile(r"^- \[ \] (.*)$")
 SUBTASK = re.compile(r"^\s+- \[[ xX]\] ")
 TAG = re.compile(r"^\[([^\]]+)\]\s*(\S.*)$")
@@ -123,8 +121,6 @@ class QueueSource:
             facts = "TEMPLATE:"
         if "TEMPLATE:" in facts or not os.path.isdir(os.path.join(registry[name]["path"], ".git")):
             return f"not set up: run /factory init {name}"
-        if gitcmd.github_origin(registry[name]["path"]):
-            return "publishing to GitHub is not built yet (ticket 09)"
         return None
 
     def taken(self, item, job_id):

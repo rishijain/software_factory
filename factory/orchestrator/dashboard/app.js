@@ -59,6 +59,7 @@ async function showLog(project) {
   if (fresh) clearDecision();
   $("d-title").textContent = `${project}: template build log`;
   for (const id of ["d-meta", "d-note"]) $(id).textContent = "";
+  $("d-pr").hidden = true;
   $("d-next").hidden = true;
   $("d-files").replaceChildren();
   if (fresh) $("d-doc").textContent = "";
@@ -106,7 +107,7 @@ function open(id) {
 }
 
 const ACTIONS = {approve: "Approve", "request-changes": "Request changes", retry: "Retry", stop: "Stop",
-  reject: "Reject"};
+  "mark-merged": "Mark merged", reject: "Reject"};
 
 function actions(job) {
   const takesNote = job.actions.includes("retry") || job.actions.includes("request-changes");
@@ -123,6 +124,7 @@ function actions(job) {
 
 async function decide(job, action) {
   if (action === "reject" && !confirm(`Reject "${job.title}"? This can't be undone.`)) return;
+  if (action === "mark-merged" && !confirm(`Mark "${job.title}" as merged? This can't be undone.`)) return;
   const note = ["retry", "request-changes"].includes(action) ? $("d-input").value : "";
   const response = await fetch(`/api/jobs/${job.id}/${action}`, {
     method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({note}),
@@ -150,6 +152,9 @@ function show() {
   $("d-note").textContent = job.note;
   $("d-next").textContent = job.next_steps || "";
   $("d-next").hidden = !job.next_steps;
+  const pr = String(job.pr_url || "");
+  $("d-pr").hidden = !pr.startsWith("https://github.com/");  // never a script: address
+  if (!$("d-pr").hidden) $("d-pr").firstChild.href = pr;
   actions(job);
   if (!job.files.includes(openFile)) openFile = job.files.includes("decision.md") ? "decision.md" : job.files.at(-1) || null;
   $("d-files").replaceChildren(...job.files.map((name) => {

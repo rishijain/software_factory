@@ -24,7 +24,7 @@ ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascri
 DOCUMENT = re.compile(r"spec\.md|build\.md|decision\.md|rework\.md|round-\d+/review-(security|ux|ui|code)\.md")
 DOCUMENT_URL = re.compile(r"/api/jobs/(\d+-[a-z0-9-]+)/files/(.+)")
 LOG_URL = re.compile(r"/api/templates/([A-Za-z0-9_][A-Za-z0-9_.-]*)/log")
-DECISION_URL = re.compile(r"/api/jobs/(\d+-[a-z0-9-]+)/(approve|request-changes|retry|reject|stop)")
+DECISION_URL = re.compile(r"/api/jobs/(\d+-[a-z0-9-]+)/(approve|request-changes|retry|reject|stop|mark-merged)")
 PAUSE_URL = re.compile(r"/api/(pause|resume)")
 LARGEST_DOCUMENT = 500_000
 LARGEST_REQUEST = 20_000
@@ -98,7 +98,7 @@ def _job(folder, job, registry, running):
     names = ["spec.md", "build.md"] + [f"round-{n}/review-{kind}.md" for n in range(1, job.get("round", 0) + 1)
                                        for kind in ("security", "ux", "ui", "code")] + ["decision.md", "rework.md"]
     return {**{key: job.get(key) for key in ("id", "project", "title", "round", "round_limit", "decision",
-                                              "branch", "updated")},
+                                              "branch", "updated", "pr_url")},
             "stage": stage, "note": note, "interrupted": interrupted, "rounds": rounds,
             "files": [name for name in names if (folder / name).is_file()],
             "actions": list(jobs.choices(job, job["id"] in running)),
@@ -108,10 +108,13 @@ def _job(folder, job, registry, running):
 def _next_steps(job, registry):
     if job.get("stage") == "needs-human":
         return "Read the reason, the reviews and the decision, then choose below."
+    if job.get("stage") == "ready" and job.get("pr_url"):
+        return "Merge the pull request on GitHub. The job ends by itself when it is merged or closed."
     path = (registry.get(job.get("project")) or {}).get("path")
     if job.get("stage") == "ready" and path and job.get("branch"):
         return (f"The change is committed to {job['branch']}. Nothing was merged. To merge it:\n"
-                f"git -C {shlex.quote(path)} merge {shlex.quote(job['branch'])}")
+                f"git -C {shlex.quote(path)} merge {shlex.quote(job['branch'])}\n"
+                f"The merge is noticed by itself. After a squash merge, choose Mark merged.")
     return None
 
 

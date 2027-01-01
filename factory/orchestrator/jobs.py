@@ -34,10 +34,12 @@ def choices(job, running):
         return ()
     if running:
         return ("stop", "reject")
+    # published without GitHub, where a squash merge can't be noticed
+    merged = ("mark-merged",) if job.get("commit") and not job.get("pr_url") else ()
     if job.get("stage") == "needs-human":
-        return CHOICES.get(job.get("reason"), ("reject",))
+        return CHOICES.get(job.get("reason"), ("reject",)) + merged
     if job.get("stage") == "ready":
-        return ("request-changes", "reject")
+        return ("request-changes", "reject") + merged
     return ("reject",)
 
 
@@ -57,6 +59,14 @@ class NeedsHuman(Exception):
     def __init__(self, note, reason="failed"):
         super().__init__(note)
         self.reason = reason
+
+
+class Over(Exception):
+    """The job's pull request was merged or closed while the job was being worked on."""
+
+
+# How a job ends when its change is merged, or its pull request closed, by the engineer.
+ENDED = {"merged": "merged", "closed": "its pull request was closed without merging"}
 
 
 class Refused(ValueError):
@@ -295,7 +305,9 @@ class Runner:
                 if not halting:
                     threading.Thread(target=self._halting, args=(job_id, slot), daemon=True).start()
                 return
-            if action == "reject":
+            if action == "mark-merged":
+                job.update(stage="merged", reason=None, note="marked as merged by you", answered=None)
+            elif action == "reject":
                 job.update(stage="rejected", decision="REJECT (human)", note="rejected by you", answered=None)
             else:
                 if note and action in ("retry", "request-changes"):
@@ -333,13 +345,61 @@ class Runner:
         if self.slots[job_id].halt:
             raise NeedsHuman("stopped by you", "stopped")
 
+    # ---- what happens to published work ----
+    def watch(self):
+        """End the jobs whose change was merged or whose pull request was closed, and close the pull
+        requests of rejected ones. For jobs no slot is working on."""
+        for job in self.store.all():
+            try:
+                if job["id"] not in self.running():
+                    self._look_at(job)
+            except Exception as error:  # looked at again next time
+                log.warning("%s: could not check on its published change: %s", job["id"], error)
+
+    def _look_at(self, job):
+        url, github = job.get("pr_url"), self.publisher.github
+        if url and not github:
+            return
+        if job.get("stage") == "rejected":
+            if url and not job.get("pr_state"):
+                state = github.state(url)
+                if state == "open":
+                    github.close(url)
+                    state = "closed"
+                self._record(job["id"], pr_state=state)
+        elif job.get("stage") in FINAL:
+            return
+        elif url:
+            state = github.state(url)
+            if state in ENDED:
+                self._record(job["id"], stage=state, note=ENDED[state], pr_state=state, reason=None, answered=None)
+        elif job.get("commit") and self.publisher.merged(job):
+            self._record(job["id"], stage="merged", note=ENDED["merged"], reason=None, answered=None)
+
+    def _record(self, job_id, **changes):
+        """Change a job that is not running, unless it has been ended or taken meanwhile."""
+        with self._lock:
+            job = self.store.load(job_id)
+            if not job or job_id in self.slots or (job.get("stage") in FINAL and "stage" in changes):
+                return
+            job.update(changes)
+            self.store.save(job)
+        log.info("%s: %s %s", job_id, job["stage"], job["note"])
+
     # ---- the life of one job ----
     def run_job(self, job):
         log.info("%s: started at %s", job["id"], job["next"])
         try:
             self._drive(job)
-            outcome = {"stage": "ready", "reason": None,
-                       "note": f"committed to {job['branch']}; push or merge it yourself"}
+            if job.get("pr_url"):
+                note = "pull request open; merge it on GitHub"
+                if job.get("pr_warning"):
+                    note += f" ({job['pr_warning']})"
+            else:
+                note = f"committed to {job['branch']}; push or merge it yourself"
+            outcome = {"stage": "ready", "reason": None, "note": note}
+        except Over:
+            outcome = {"stage": job["pr_state"], "reason": None, "note": ENDED[job["pr_state"]]}
         except NeedsHuman as error:
             outcome = {"stage": "needs-human", "reason": error.reason, "note": str(error)}
         except Exception as error:  # never leave a job looking as if it were still running
@@ -532,8 +592,10 @@ class Runner:
         self._move(job, "approval")
         refuse_ci(self._change(clone, job))  # never pushed, however the job got here
         patch = saved_patch(self.store.folder(job["id"]))
-        job["commit"] = self._step(job, "publishing", lambda: self.publisher.publish(
-            job, patch, job.get("subject") or job["title"]), "publishing")
+        job.update(self._step(job, "publishing", lambda: self.publisher.publish(
+            job, patch, job.get("subject") or job["title"]), "publishing"))
+        if job.get("pr_state") in ENDED:
+            raise Over
 
     def _call(self, role, sandbox, job, **inputs):
         return calling.call(self.agents, role, sandbox, {"job": dict(job), **inputs})

@@ -138,6 +138,9 @@ lockfiles change. If a build fails, only that project is held: the engineer is n
 
 - `claude -p` through `sbx exec`, one session per agent, with `--strict-mcp-config`, `< /dev/null` and
   `stream-json` output. Agents run on the model named in their file (`sonnet`).
+- The factory's agents are passed inline with `--agents` (built from their files) and picked with `--agent`, so
+  a project's agent of the same name can't replace them. Each tool list includes `StructuredOutput`, or no
+  structured result comes back, and the tools are also named with `--tools`.
 - The orchestrator copies each step's inputs (job facts, spec, earlier reviews, notes, CI report, list of
   checks red on the base) into a folder in the sandbox outside the clone, and copies its report out.
 - Verdicts, the approver's decision and "not this change's fault" come back as structured data
@@ -227,10 +230,9 @@ not run.
 2. Real-sandbox tests without Claude calls, run on request.
 3. One real job on a throwaway repo, then the branch is merged.
 
-**Untested assumptions**, to check before building what depends on them:
+**Untested assumptions**, to check before building what depends on them
+([agent calls and four reviewers in one sandbox](../orchestrator-build/issues/01-check-agent-call-assumptions.md) are checked):
 
-- `--agent` with the factory's agent files, together with `--json-schema`.
-- Four reviewers at once in one 6 GB sandbox.
 - What a usage limit looks like when it ends a run.
 - Memory with three long builds and browser tests; whether 3 jobs stay within Pro limits.
 

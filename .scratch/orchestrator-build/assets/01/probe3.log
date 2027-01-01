@@ -1,0 +1,12 @@
+=== --agents
+exit 0
+init claude-sonnet-5-5 ['Read', 'Bash', 'Write', 'StructuredOutput']
+is_error False structured {'first_sentence': 'You are the security reviewer for one round of one factory job.', 'codeword': 'PELICAN'}
+=== --agents + --tools
+exit 0
+init claude-sonnet-5-5 ['Read', 'Grep', 'Glob', 'Bash', 'Write', 'StructuredOutput']
+is_error False structured {'first_sentence': 'You are the security reviewer for one round of one factory job.', 'codeword': 'PELICAN'}
+=== --setting-sources user
+exit 0
+init claude-sonnet-5-5 ['Read', 'Bash', 'Write']
+is_error False structured None

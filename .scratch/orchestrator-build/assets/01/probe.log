@@ -1,0 +1,34 @@
+2.1.306 (Claude Code)
+=== user-level agent
+exit 0
+init model claude-sonnet-5-5 tools ['Read', 'Bash', 'Write'] mcp []
+rate {"status": "allowed", "resetsAt": 1798804200, "rateLimitType": "five_hour", "overageStatus": "rejected", "overageDisabledReason": "org_level_disabled", "isUsingOverage": false, "unifiedWindows": {"five_hour": {"utilization": 0.02, "resetsAt": 1798804200}, "seven_day": {"utilization": 0.04, "resetsAt": 1798916400}}}
+is_error False success structured None cost 0.028333999999999998 session f127a4be-67a6-4685-8bdb-d982782d88f2
+=== resume with --agent
+exit 0
+init model claude-sonnet-5-5 tools ['Read', 'Bash', 'Write'] mcp []
+rate {"status": "allowed", "resetsAt": 1798804200, "rateLimitType": "five_hour", "overageStatus": "rejected", "overageDisabledReason": "org_level_disabled", "isUsingOverage": false, "unifiedWindows": {"five_hour": {"utilization": 0.02, "resetsAt": 1798804200}, "seven_day": {"utilization": 0.04, "resetsAt": 1798916400}}}
+is_error False success structured None cost 0.029869499999999997 session f127a4be-67a6-4685-8bdb-d982782d88f2
+=== resume without --agent
+exit 0
+init model claude-sonnet-5-5 tools ['Read', 'Bash', 'Write'] mcp []
+rate {"status": "allowed", "resetsAt": 1798804200, "rateLimitType": "five_hour", "overageStatus": "rejected", "overageDisabledReason": "org_level_disabled", "isUsingOverage": false, "unifiedWindows": {"five_hour": {"utilization": 0.02, "resetsAt": 1798804200}, "seven_day": {"utilization": 0.04, "resetsAt": 1798916400}}}
+is_error False success structured None cost 0.031235199999999998 session f127a4be-67a6-4685-8bdb-d982782d88f2
+=== project has same-named agent
+exit 0
+init model claude-sonnet-5-5 tools ['Task', 'Bash', 'CronCreate', 'CronDelete', 'CronList', 'DesignSync', 'Edit', 'EnterWorktree', 'ExitWorktree', 'ListAgents', 'Monitor', 'NotebookEdit', 'PushNotification', 'Read', 'RemoteTrigger', 'ReportFindings', 'ScheduleWakeup', 'SendMessage', 'Skill', 'StructuredOutput', 'TaskStop', 'ToolSearch', 'WebFetch', 'WebSearch', 'Workflow', 'Write'] mcp []
+rate {"status": "allowed", "resetsAt": 1798804200, "rateLimitType": "five_hour", "overageStatus": "rejected", "overageDisabledReason": "org_level_disabled", "isUsingOverage": false, "unifiedWindows": {"five_hour": {"utilization": 0.02, "resetsAt": 1798804200}, "seven_day": {"utilization": 0.04, "resetsAt": 1798916400}}}
+is_error False success structured {'first_sentence': "You are a Claude agent, built on Anthropic's Claude Agent SDK."} cost 0.07243799999999999 session 180ff753-f128-450e-97c7-023564c50a33
+=== --agents JSON against project copy
+exit 0
+init model claude-sonnet-5-5 tools ['Read', 'Bash', 'Write'] mcp []
+rate {"status": "allowed", "resetsAt": 1798804200, "rateLimitType": "five_hour", "overageStatus": "rejected", "overageDisabledReason": "org_level_disabled", "isUsingOverage": false, "unifiedWindows": {"five_hour": {"utilization": 0.02, "resetsAt": 1798804200}, "seven_day": {"utilization": 0.04, "resetsAt": 1798916400}}}
+is_error False success structured None cost 0.0195644 session ed1cb9c6-dd4b-4875-9c9b-698b795c53a6
+=== --setting-sources user against project copy
+exit 0
+init model claude-sonnet-5-5 tools ['Read', 'Bash', 'Write'] mcp []
+rate {"status": "allowed", "resetsAt": 1798804200, "rateLimitType": "five_hour", "overageStatus": "rejected", "overageDisabledReason": "org_level_disabled", "isUsingOverage": false, "unifiedWindows": {"five_hour": {"utilization": 0.02, "resetsAt": 1798804200}, "seven_day": {"utilization": 0.04, "resetsAt": 1798916400}}}
+is_error False success structured None cost 0.0049336 session 0458ee74-b20d-488e-b53c-32bbede2541e
+=== agent that does not exist
+exit 1
+--agent 'no-such-agent' not found. Available agents: approver, builder, claude, Explore, general-purpose, Plan, repo-scout, reviewer-code, reviewer-security, reviewer-ui, reviewer-ux, spec-writer, statusline-setup

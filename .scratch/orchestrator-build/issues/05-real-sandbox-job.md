@@ -12,6 +12,7 @@
 - [ ] One builder sandbox per job, resumed each round and stopped during review and approval; one fresh sandbox shared by a round's reviewers; a fresh one for the approver
 - [ ] Step inputs go into a folder outside the clone and reports come back out
 - [ ] The staged change travels as a binary patch, so `git diff --cached` works for reviewers and approver
+- [ ] Agents are called as recorded in ticket 01: inline `--agents` with `StructuredOutput`, plus `--tools`
 - [ ] A run counts as successful only if `is_error` is false and the structured result is present
 - [ ] A crash, time limit or missing report is retried once with a fresh session, then `needs-human` with the reason; stopping a step stops its sandbox
 - [ ] `start` refuses if `sbx` allows any host by default or the chosen credential is missing; the orchestrator never handles the real credential

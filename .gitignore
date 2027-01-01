@@ -4,6 +4,7 @@ factory/backlog.lock
 factory/jobs/*
 !factory/jobs/.keep
 factory/clones/
+factory/templates/
 factory/orchestrator.lock
 factory/orchestrator.log
 __pycache__/

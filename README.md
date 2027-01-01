@@ -128,6 +128,19 @@ python3.12 factory/orchestrator status
 python3.12 factory/orchestrator stop
 python3.12 -m unittest discover -s factory/orchestrator/tests
 ```
+### Images and templates
+A project says what it needs and may reach in `factory/projects/<project>.toml` (copy `_template.toml`). From
+it the orchestrator builds a shared base image and, on top, that project's template, using only the base
+branch's `Gemfile`, `Gemfile.lock` and `.ruby-version`. A template is rebuilt when the setup commands, setup
+hosts or those files change. A failed build holds only that project; the dashboard shows why and the log.
+
+Until real sandboxes run jobs, build one by hand (needs `sbx`, with nothing allowed by default:
+`sbx policy init deny-all`):
+```sh
+python3.12 factory/orchestrator build <project>
+FACTORY_REAL_SANDBOX=/path/to/rails/app python3.12 factory/orchestrator/tests/test_real_sandbox.py -v
+```
+
 While it runs it serves a dashboard at http://localhost:8765 (`dashboard_port` in `factory/config.json`), to this
 machine only. It shows jobs, verdicts, reasons, next steps and queue lines not yet started; it can't change anything
 yet. The old `factory/dashboard.py` uses the same port, so don't run both.

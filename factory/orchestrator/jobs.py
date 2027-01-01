@@ -8,6 +8,7 @@ import os
 import re
 
 import agents as calling
+import templates
 
 log = logging.getLogger("orchestrator")
 
@@ -62,19 +63,20 @@ class JobStore:
 
 
 class Runner:
-    def __init__(self, home, settings, source, agents, sandboxes, publisher, on_save=None):
+    def __init__(self, home, settings, source, agents, sandboxes, publisher, on_save=None, templates=None):
         self.settings = settings
         self.source = source
         self.agents = agents
         self.sandboxes = sandboxes
         self.publisher = publisher
+        self.templates = templates  # none with fake sandboxes
         self.store = JobStore(home, on_save)
         self.current = None  # the id of the job being run now
 
     # ---- taking work ----
     def run_next(self):
         """Turn one queued item into a job and drive it until it stops. False if there is none."""
-        item = self.source.next_item()
+        item, template = self._next_item()
         if not item:
             return False
         job_id = self.current = self.store.claim_id(item.text)
@@ -83,6 +85,8 @@ class Runner:
                "stage": "queued", "round": 0, "round_limit": self.settings.max_rounds,
                "reviews": dict.fromkeys(calling.REVIEWERS, "pending"), "history": [], "decision": None,
                "note": "", "created": now()}
+        if template:
+            job["template"] = template
         self.store.save(job)
         if not self.source.taken(item, job_id):  # the line changed under us: no job after all
             (self.store.folder(job_id) / "job.json").unlink()
@@ -90,6 +94,19 @@ class Runner:
             return True
         self.run_job(job)
         return True
+
+    def _next_item(self):
+        """The first queued item whose project is not held, and the template to run it on."""
+        held = set()
+        for item in self.source.usable():
+            if not self.templates:
+                return item, None
+            if item.project not in held:
+                try:
+                    return item, self.templates.ensure(item.project)
+                except templates.Held:
+                    held.add(item.project)
+        return None, None
 
     # ---- the life of one job ----
     def run_job(self, job):

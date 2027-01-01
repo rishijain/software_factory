@@ -6,7 +6,7 @@ const COLUMNS = [
 ];
 const OPTIONAL = ["merged", "closed", "rejected"];
 const $ = (id) => document.getElementById(id);
-let state = null, last = "", openId = null, openFile = null;
+let state = null, last = "", openId = null, openFile = null, openLog = null;
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -40,6 +40,33 @@ function card(job) {
   return button;
 }
 
+function templateCard(template) {
+  const building = template.status === "building";
+  const card = el("div", `card template ${template.status}`);
+  const log = el("button", "", "Build log");
+  log.type = "button";
+  log.addEventListener("click", () => showLog(template.project));
+  card.append(el("strong", "", building ? `${template.project}: building its template` : `${template.project}: held`));
+  if (!building) card.append(el("span", "note", `Its work starts once this is fixed. ${template.note}`));
+  card.append(log);
+  return card;
+}
+
+async function showLog(project) {
+  const fresh = openLog !== project;
+  openId = openFile = null;
+  openLog = project;
+  $("d-title").textContent = `${project}: template build log`;
+  for (const id of ["d-meta", "d-note"]) $(id).textContent = "";
+  $("d-next").hidden = true;
+  $("d-files").replaceChildren();
+  if (fresh) $("d-doc").textContent = "";
+  if (!$("details").open) $("details").showModal();
+  const response = await fetch(`/api/templates/${project}/log`).catch(() => null);
+  const text = response && response.ok ? await response.text() : "Could not read the log.";
+  if (openLog === project) $("d-doc").textContent = text;
+}
+
 function render() {
   const columns = [];
   for (const [key, label] of COLUMNS) {
@@ -58,10 +85,13 @@ function render() {
   $("board").replaceChildren(...columns);
   $("problem").hidden = !state.problem;
   $("problem").textContent = state.problem || "";
+  $("templates").replaceChildren(...state.templates.map(templateCard));
+  $("templates").hidden = !state.templates.length;
   if (openId) show();
 }
 
 function open(id) {
+  openLog = null;
   openId = id;
   openFile = null;
   history.replaceState(null, "", "#" + id);
@@ -111,6 +141,7 @@ async function poll() {
       if (!last && state.jobs.some((j) => j.id === linked)) open(linked);
       last = text;
     }
+    if (openLog) showLog(openLog);  // a build's log grows without the state changing
   } catch (error) {
     $("status").textContent = "The orchestrator isn't answering. What you see may be out of date.";
     $("status").className = "off";
@@ -120,7 +151,7 @@ async function poll() {
 
 $("close").addEventListener("click", () => $("details").close());
 $("details").addEventListener("close", () => {
-  openId = null;
+  openId = openLog = null;
   history.replaceState(null, "", location.pathname);
 });
 poll();

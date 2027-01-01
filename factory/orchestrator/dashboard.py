@@ -4,6 +4,7 @@ Job documents are written by agents, so they are only ever served as plain text,
 everything on screen as text.
 """
 import json
+import os
 import re
 import shlex
 import socket
@@ -13,6 +14,7 @@ from pathlib import Path
 
 import jobs
 import source
+import templates
 
 ADDRESS = "127.0.0.1"
 PAGE = Path(__file__).parent / "dashboard"
@@ -20,6 +22,7 @@ ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascri
           "/style.css": ("style.css", "text/css")}
 DOCUMENT = re.compile(r"spec\.md|build\.md|decision\.md|round-\d+/review-(security|ux|ui|code)\.md")
 DOCUMENT_URL = re.compile(r"/api/jobs/(\d+-[a-z0-9-]+)/files/(.+)")
+LOG_URL = re.compile(r"/api/templates/([A-Za-z0-9_][A-Za-z0-9_.-]*)/log")
 LARGEST_DOCUMENT = 500_000
 WORKING = ("queued", "spec", "build", "review", "approval")
 HEADERS = {
@@ -55,9 +58,21 @@ def state(home, active):
         waiting = source.QueueSource(home).pending()
     except (OSError, ValueError, KeyError, TypeError) as error:
         registry, waiting, problem = {}, [], f"Can't read the queue or projects.json: {error}"
+    built = {name: one for name, one in templates.states(home).items()
+             if name in registry and one.get("status") in ("building", "failed")}
     return {"jobs": [_job(store.folder(job["id"]), job, registry, running) for job in found],
-            "waiting": [{"line": line, "why": why or "waiting for the job before it"} for line, why in waiting],
+            "waiting": [{"line": line, "why": why or _wait(built.get(project))} for line, project, why in waiting],
+            "templates": [{"project": name, "status": one["status"], "note": one.get("note", "")}
+                          for name, one in built.items()],
             "problem": problem}
+
+
+def _wait(template):
+    if not template:
+        return "waiting for the job before it"
+    if template["status"] == "building":
+        return "its project's template is being built"
+    return "project held: its template could not be built"
 
 
 def _job(folder, job, registry, running):
@@ -95,7 +110,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Host") not in (f"localhost:{port}", f"{ADDRESS}:{port}"):
             return self._send(403, "local requests only")
         path = self.path.split("?")[0]
-        document = DOCUMENT_URL.fullmatch(path)
+        document, build = DOCUMENT_URL.fullmatch(path), LOG_URL.fullmatch(path)
         if path in ASSETS:
             name, kind = ASSETS[path]
             self._send(200, (PAGE / name).read_bytes(), kind)
@@ -104,6 +119,13 @@ class Handler(BaseHTTPRequestHandler):
         elif document and DOCUMENT.fullmatch(document[2]):
             try:
                 with open(self.server.home / "jobs" / document[1] / document[2], "rb") as file:
+                    self._send(200, file.read(LARGEST_DOCUMENT))
+            except OSError:
+                self._send(404, "no such file")
+        elif build:
+            try:
+                with open(self.server.home / "templates" / f"{build[1]}.log", "rb") as file:
+                    file.seek(max(0, file.seek(0, os.SEEK_END) - LARGEST_DOCUMENT))  # the end is what matters
                     self._send(200, file.read(LARGEST_DOCUMENT))
             except OSError:
                 self._send(404, "no such file")

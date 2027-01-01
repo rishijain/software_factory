@@ -42,19 +42,23 @@ class QueueSource:
         except FileNotFoundError:
             return []
 
-    def next_item(self):
-        """The first line that can start, or None."""
-        self.skipped, found = [], None
+    def usable(self):
+        """The lines that can start, top to bottom. The others are noted in `skipped`."""
+        self.skipped, found = [], []
         for item, line, why in self._unchecked():
             if why:
                 self.skipped.append((line, why))
-            elif not found:
-                found = item
+            else:
+                found.append(item)
         return found
 
+    def next_item(self):
+        """The first line that can start, or None."""
+        return next(iter(self.usable()), None)
+
     def pending(self):
-        """Every line not yet taken, with why it can't start (None if it only has to wait)."""
-        return [(line, why) for _, line, why in self._unchecked()]
+        """Every line not yet taken, with its project and why it can't start (None if it only has to wait)."""
+        return [(line, item.project if item else None, why) for item, line, why in self._unchecked()]
 
     def _unchecked(self):
         lines = self._lines()

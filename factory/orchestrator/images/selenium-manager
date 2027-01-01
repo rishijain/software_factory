@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stands in for selenium-webdriver's x86-only binary on arm64 Linux. Baked into the base image,
+# with SE_MANAGER_PATH pointing at it.
+echo '{"logs":[],"result":{"driver_path":"/usr/local/bin/chromedriver","browser_path":"/usr/local/bin/chromium"}}'

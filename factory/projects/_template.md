@@ -12,14 +12,12 @@
 **Tests:** <framework, how to run targeted tests, what to skip>
 
 ```sh
-# <wt> is the job's worktree, e.g. factory/worktrees/003-rate-limiting
-# run from the worktree root
-cd <wt>
+# run from the project root, inside the sandbox
 <test command for targeted paths>
 <lint command for changed files>
 ```
 
-**Screenshots:** <how to run the app from a worktree on a given port `<port>` and stop it again, and its URL; or the
+**Screenshots:** <how to run the app on a given port `<port>` and stop it again, and its URL; or the
 static file to open. `none` for a project with no UI>
 
 **Conventions:** <style guide, small focused changes, reuse existing code, no secrets>

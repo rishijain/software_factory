@@ -6,11 +6,13 @@ import time
 from functools import partial
 from pathlib import Path
 
+import agents
 import dashboard
 import fakes
 import host
 import jobs
 import publishing
+import sandboxes
 import sbx
 import settings
 import source
@@ -29,6 +31,34 @@ def build_templates(home):
                                settings.load(home).sandbox_memory)
 
 
+def real_runner(home):
+    loaded = settings.load(home)
+    return build_runner(home, agents.RealAgents(home, loaded),
+                        sandboxes.SbxSandboxes(home, sbx.Sbx(), loaded.sandbox_memory),
+                        templates=build_templates(home))
+
+
+def refusal(home, commands):
+    """Why real agents must not be started, or None."""
+    loaded = settings.load(home)
+    if loaded.credential == "api_key" and not (loaded.daily_usd_limit and loaded.run_usd_limit):
+        return "With an API key, set daily_usd_limit and run_usd_limit in factory/config.json."
+    try:
+        allowed = commands.hosts_allowed_by_default()
+        variable = agents.CREDENTIALS[loaded.credential]
+        saved = commands.has_secret(variable, sandboxes.CLAUDE_HOST)
+    except sbx.SbxError as error:
+        return f"Can't check sbx: {error}"
+    if allowed:
+        return (f"sbx allows every sandbox to reach {', '.join(allowed[:5])}. Nothing may be allowed by default: "
+                "run `sbx policy reset`, then `sbx policy init deny-all`.")
+    if not saved:
+        made = "the token from `claude setup-token`" if loaded.credential == "subscription" else "your API key"
+        return (f"No credential is saved. Save {made} once, yourself:\n"
+                f"sbx secret set-custom -g --host {sandboxes.CLAUDE_HOST} --env {variable} --value-stdin")
+    return None
+
+
 def build(home, project):
     """Build one project's template now, to try out its declaration."""
     if project not in source.projects(home):
@@ -45,15 +75,15 @@ def build(home, project):
     return 0
 
 
-def serve(home):
+def serve(home, fake):
     """The background process: run jobs until told to stop."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     with host.running(home):
         build_templates(home).forget_failures()  # a start is a chance to try failed builds again
-        runner = build_runner(home, fakes.FakeAgents(), fakes.FakeSandboxes())
+        runner = build_runner(home, fakes.FakeAgents(), fakes.FakeSandboxes()) if fake else real_runner(home)
         port = runner.settings.dashboard_port
         dashboard.serve(home, port, partial(getattr, runner, "current"))
-        log.info("started, with fake agents and sandboxes; dashboard at %s", dashboard.url(port))
+        log.info("started%s; dashboard at %s", ", with fake agents and sandboxes" if fake else "", dashboard.url(port))
         try:
             while True:
                 try:
@@ -98,18 +128,18 @@ def main(argv):
         if args.command == "build":
             return build(home, args.project)
         if args.command in ("start", "run"):
-            if not args.fake:
-                print("Real agents and sandboxes are not built yet (ticket 05). To try the job life with fakes, "
-                      "which commits a made-up file to a factory/ branch, add --fake.")
+            why = None if args.fake else refusal(home, sbx.Sbx())
+            if why:
+                print(why)
                 return 1
             port = settings.load(home).dashboard_port  # fail here, where the engineer can see it
             if args.command == "run":
-                serve(home)
+                serve(home, args.fake)
             elif not host.running_pid(home) and not dashboard.port_is_free(port):
                 print(f"Port {port} is in use. Stop what is using it, or set dashboard_port in config.json.")
                 return 1
             else:
-                pid = host.start(home, ["--fake"])
+                pid = host.start(home, ["--fake"] if args.fake else [])
                 print(f"started (pid {pid}); dashboard: {dashboard.url(port)}")
         elif args.command == "stop":
             print("stopped" if host.stop(home) else "not running")

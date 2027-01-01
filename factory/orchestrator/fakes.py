@@ -16,7 +16,8 @@ class FakeSandbox(Sandbox):
 class FakeSandboxes:
     """Plain local clones. Nothing is confined, which is fine only because no real agent runs in them."""
 
-    def create(self, clone, base_commit):
+    def create(self, clone, job):
+        base_commit = job["base_commit"]
         path = tempfile.mkdtemp(prefix="factory-fake-")
         gitcmd.git(path, "clone", "-q", "--no-hardlinks", str(clone), ".")
         gitcmd.git(path, "checkout", "-q", "--detach", base_commit)

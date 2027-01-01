@@ -270,11 +270,6 @@ class Commands(FactoryCase):
         self.assertEqual(1, done.returncode)
         self.assertIn("in use", done.stdout)
 
-    def test_start_needs_fake_for_now(self):
-        done = self.command("start")
-        self.assertEqual(1, done.returncode)
-        self.assertIn("--fake", done.stdout)
-
     @unittest.skipUnless(os.path.exists("/usr/bin/python3"), "no system Python")
     def test_old_python_is_refused(self):
         done = self.command("status", python="/usr/bin/python3")

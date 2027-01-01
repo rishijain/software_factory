@@ -117,13 +117,18 @@ failed logs, at most `max_ci_fixes` times in a row (`config.json`). Other CI ser
 
 ## The orchestrator (being built)
 A program that takes work from `factory/queue.md` and runs each job by itself, replacing `/factory next`
-([spec](.scratch/orchestrator/spec.md), [tickets](.scratch/orchestrator-build/issues/)). So far it only runs
-with **fake agents and sandboxes**, and only for projects without GitHub.
+([spec](.scratch/orchestrator/spec.md), [tickets](.scratch/orchestrator-build/issues/)). It runs real agents in
+Docker Sandboxes, so far only for projects without GitHub. Its agents no longer work with `/factory` on this
+branch; use `main` for that.
 
 It needs Python 3.11 or later; the one that comes with macOS is older:
 ```sh
 brew install python@3.12
-python3.12 factory/orchestrator start --fake   # commits a made-up file to a factory/ branch of the project
+sbx policy init deny-all     # once: sandboxes reach nothing unless a rule says so
+claude setup-token           # once: then save the token it prints, which the orchestrator never sees
+sbx secret set-custom -g --host api.anthropic.com --env CLAUDE_CODE_OAUTH_TOKEN --value-stdin
+python3.12 factory/orchestrator start          # real agents, on your subscription
+python3.12 factory/orchestrator start --fake   # or fakes: commits a made-up file to a factory/ branch of the project
 python3.12 factory/orchestrator status
 python3.12 factory/orchestrator stop
 python3.12 -m unittest discover -s factory/orchestrator/tests
@@ -134,8 +139,7 @@ it the orchestrator builds a shared base image and, on top, that project's templ
 branch's `Gemfile`, `Gemfile.lock` and `.ruby-version`. A template is rebuilt when the setup commands, setup
 hosts or those files change. A failed build holds only that project; the dashboard shows why and the log.
 
-Until real sandboxes run jobs, build one by hand (needs `sbx`, with nothing allowed by default:
-`sbx policy init deny-all`):
+To try a declaration out, build its template by hand:
 ```sh
 python3.12 factory/orchestrator build <project>
 FACTORY_REAL_SANDBOX=/path/to/rails/app python3.12 factory/orchestrator/tests/test_real_sandbox.py -v
@@ -144,6 +148,8 @@ FACTORY_REAL_SANDBOX=/path/to/rails/app python3.12 factory/orchestrator/tests/te
 While it runs it serves a dashboard at http://localhost:8765 (`dashboard_port` in `factory/config.json`), to this
 machine only. It shows jobs, verdicts, reasons, next steps and queue lines not yet started; it can't change anything
 yet. The old `factory/dashboard.py` uses the same port, so don't run both.
+
+Each agent's full output is in `factory/jobs/<id>/logs/`, and what the builder captured in `screenshots/`.
 
 It logs to `factory/orchestrator.log`. A job that `stop` interrupts is not resumed yet.
 

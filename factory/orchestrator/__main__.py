@@ -1,6 +1,6 @@
 """The factory orchestrator.
 
-usage: python3.12 factory/orchestrator start --fake | stop | status | build <project>
+usage: python3.12 factory/orchestrator start [--fake] | stop | status | build <project>
 
 This file must stay readable by old Pythons, so that it can say what is wrong.
 """

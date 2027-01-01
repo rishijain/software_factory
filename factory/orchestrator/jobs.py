@@ -153,6 +153,8 @@ class Runner:
                 write(folder / "build.md", built)
                 patch = builder.staged_patch()
                 write(folder / "change.patch", patch)  # work is saved out of the sandbox
+                self._save_screenshots(folder, builder.screenshots())
+                builder.stop()  # one running sandbox per job
                 reviews = self._review(job, clone, patch, spec=spec, build=built)
                 if all(verdict == "PASS" for verdict in job["reviews"].values()):
                     break
@@ -161,6 +163,15 @@ class Runner:
                 job["history"].append(dict(job["reviews"]))
         self._approve(job, clone, patch, spec=spec, build=built, reviews=reviews)
 
+    def _save_screenshots(self, folder, found):
+        """Make the job's screenshots what the builder's are now."""
+        shots = folder / "screenshots"
+        for old in shots.glob("*.png"):
+            if old.name not in found:
+                old.unlink()
+        for name, data in found.items():
+            write(shots / name, data)
+
     def _review(self, job, clone, patch, **inputs):
         """The four reviewers in parallel, sharing one fresh sandbox."""
         self._move(job, "review")
@@ -168,23 +179,27 @@ class Runner:
         reviews = {}
         with self._sandbox(clone, job, patch) as sandbox:
             with concurrent.futures.ThreadPoolExecutor(len(calling.REVIEWERS)) as pool:
-                running = {
-                    pool.submit(self._step, f"{kind} review",
-                                lambda kind=kind, facts=dict(job): self._call(f"reviewer-{kind}", sandbox, facts,
-                                                                              **inputs)): kind
-                    for kind in calling.REVIEWERS}
-                failed = None
-                for done in concurrent.futures.as_completed(running):  # only this thread writes
-                    kind = running[done]
-                    try:
-                        review = done.result()
-                    except NeedsHuman as error:
-                        failed = error  # let the others finish: their reviews are kept
-                        continue
-                    reviews[kind] = review_text(review)
-                    write(round_folder / f"review-{kind}.md", reviews[kind])
-                    job["reviews"][kind] = review["verdict"]
-                    self.store.save(job)
+                try:
+                    running = {
+                        pool.submit(self._step, f"{kind} review",
+                                    lambda kind=kind, facts=dict(job): self._call(f"reviewer-{kind}", sandbox, facts,
+                                                                                  **inputs)): kind
+                        for kind in calling.REVIEWERS}
+                    failed = None
+                    for done in concurrent.futures.as_completed(running):  # only this thread writes
+                        kind = running[done]
+                        try:
+                            review = done.result()
+                        except NeedsHuman as error:
+                            failed = error  # let the others finish: their reviews are kept
+                            continue
+                        reviews[kind] = review_text(review)
+                        write(round_folder / f"review-{kind}.md", reviews[kind])
+                        job["reviews"][kind] = review["verdict"]
+                        self.store.save(job)
+                except BaseException:  # `stop`: end the agents, or the pool would wait for them
+                    sandbox.close()
+                    raise
         if failed:
             raise failed
         return reviews
@@ -208,7 +223,7 @@ class Runner:
     def _sandbox(self, clone, job, patch=None):
         """A sandbox that lasts as long as the block, carrying the staged change if there is one."""
         def create():
-            sandbox = self.sandboxes.create(clone, job["base_commit"])
+            sandbox = self.sandboxes.create(clone, job)
             try:
                 sandbox.apply(patch)
             except Exception:

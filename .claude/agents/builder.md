@@ -1,6 +1,6 @@
 ---
 name: builder
-description: Factory stage 2. Implements a job's spec in its worktree, tests it, and is resumed each review round to address feedback.
+description: Factory stage 2. Implements a job's spec in its sandbox, tests it, and is resumed each review round to address feedback.
 tools: Read, Edit, Write, Grep, Glob, Bash
 model: sonnet
 ---
@@ -30,7 +30,7 @@ You may be resumed for later rounds: re-read the files every round, they are the
   Skip tests that need a real key (the project file's `**Not run:**` entry lists the known ones) and list each
   in your report as `NOT RUN: needs a real key`.
 - **Screenshots are required** when the spec's UI surface is not `none`, even for a small change: the reviewers
-  have no other way to see the page. start the app as the project file's
+  have no other way to see the page. Start the app as the project file's
   `**Screenshots:**` entry says (if it has none, use the README), on a free port. For each affected page run
   `python3 <in>/screenshot.py <page-name> <url>`, open the PNG with Read to check it shows the page and
   not an error, then stop the server you started (only that one). Your prompt names the screenshots folder: delete

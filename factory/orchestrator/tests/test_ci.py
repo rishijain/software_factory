@@ -86,6 +86,14 @@ class Fixing(Watched):
         self.assertEqual(first, self.pushed(f"{BRANCH}^"))
         self.assertEqual(job["commit"], self.pushed())
 
+    def test_passing_ci_starts_the_count_of_fixes_again(self):
+        self.ready(builder=[as_usual, self.change_something()])
+        self.results(check("test", "fail"))
+        self.assertEqual(1, self.watch()["ci_fixes"])
+        self.run_next()
+        self.results(check("test", "pass"))
+        self.assertEqual(0, self.watch()["ci_fixes"])
+
     def test_at_most_max_ci_fixes_and_request_changes_starts_over(self):
         self.ready(builder=[as_usual] + [self.change_something(n) for n in "abc"])
         for fix in (1, 2):

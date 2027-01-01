@@ -222,6 +222,21 @@ function clearDecision() {
   $("d-input").value = $("d-error").textContent = "";
   $("d-note-label").hidden = true;
   $("d-actions").replaceChildren();
+  $("d-shots").replaceChildren();
+}
+
+// What the builder captured. Rebuilt only when the job changes, or the pictures would flicker.
+function shots(job) {
+  const key = `${job.id} ${job.updated} ${job.screenshots.join(" ")}`;
+  if ($("d-shots").dataset.key === key && $("d-shots").childElementCount) return;
+  $("d-shots").dataset.key = key;
+  $("d-shots").replaceChildren(...job.screenshots.map((name) => {
+    const figure = el("figure"), image = el("img");
+    image.src = `/api/jobs/${job.id}/screenshots/${name}`;
+    image.alt = `Screenshot: ${name.replace(/\.png$/, "").replaceAll("-", " ")}`;
+    figure.append(el("figcaption", "muted", name.replace(/\.png$/, "")), image);
+    return figure;
+  }));
 }
 
 function show() {
@@ -236,6 +251,7 @@ function show() {
   $("d-pr").hidden = !pr.startsWith("https://github.com/");  // never a script: address
   if (!$("d-pr").hidden) $("d-pr").firstChild.href = pr;
   actions(job);
+  shots(job);
   if (!job.files.includes(openFile)) openFile = job.files.includes("decision.md") ? "decision.md" : job.files.at(-1) || null;
   $("d-files").replaceChildren(...job.files.map((name) => {
     const button = el("button", "", name.replace(/\.md$/, ""));

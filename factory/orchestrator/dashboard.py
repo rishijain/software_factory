@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import approvals as approving
+import guards
 import jobs
 import limits
 import settings
@@ -28,6 +29,7 @@ ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascri
 DOCUMENT = re.compile(r"spec\.md|build\.md|decision\.md|rework\.md|base-red\.md|ci-failure\.md|"
                       r"round-\d+/review-(security|ux|ui|code)\.md")
 DOCUMENT_URL = re.compile(r"/api/jobs/(\d+-[a-z0-9-]+)/files/(.+)")
+SCREENSHOT_URL = re.compile(r"/api/jobs/(\d+-[a-z0-9-]+)/screenshots/([^/]+)")
 LOG_URL = re.compile(r"/api/templates/([A-Za-z0-9_][A-Za-z0-9_.-]*)/log")
 DECISION_URL = re.compile(r"/api/jobs/(\d+-[a-z0-9-]+)/(approve|request-changes|retry|reject|stop|mark-merged)")
 PAUSE_URL = re.compile(r"/api/(pause|resume)")
@@ -39,7 +41,7 @@ LARGEST_DOCUMENT = 500_000
 LARGEST_REQUEST = 20_000
 WORKING = ("queued", "spec", "build", "review", "approval")
 HEADERS = {
-    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; "
                                "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
     "X-Content-Type-Options": "nosniff",
     "Cache-Control": "no-store",
@@ -154,6 +156,8 @@ def _job(folder, job, registry, running):
             "stage": stage, "note": note, "base_red": job.get("base_red") or [],
             "conflict": bool(job.get("conflict")) and stage not in jobs.FINAL, "interrupted": interrupted, "rounds": rounds,
             "files": [name for name in names if (folder / name).is_file()],
+            "screenshots": sorted(path.name for path in (folder / "screenshots").glob("*.png")
+                                  if guards.SCREENSHOT_NAME.fullmatch(path.name)),
             "actions": list(jobs.choices(job, job["id"] in running)),
             "next_steps": _next_steps(job, registry)}
 
@@ -196,6 +200,12 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 with open(self.server.home / "jobs" / document[1] / document[2], "rb") as file:
                     self._send(200, file.read(LARGEST_DOCUMENT))
+            except OSError:
+                self._send(404, "no such file")
+        elif (shot := SCREENSHOT_URL.fullmatch(path)) and guards.SCREENSHOT_NAME.fullmatch(shot[2]):
+            try:
+                with open(self.server.home / "jobs" / shot[1] / "screenshots" / shot[2], "rb") as file:
+                    self._send(200, file.read(guards.LARGEST_SCREENSHOT), "image/png")
             except OSError:
                 self._send(404, "no such file")
         elif build:
@@ -248,7 +258,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(status)
         for name, value in HEADERS.items():
             self.send_header(name, value)
-        self.send_header("Content-Type", f"{kind}; charset=utf-8")
+        self.send_header("Content-Type", kind if kind.startswith("image/") else f"{kind}; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)

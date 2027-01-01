@@ -226,6 +226,20 @@ class Dashboard(FactoryCase):
         for unsafe in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("):
             self.assertNotIn(unsafe, script)
 
+    def test_screenshots_are_listed_and_served(self):
+        job = self.run_one()
+        folder = self.home / "jobs" / job["id"] / "screenshots"
+        folder.mkdir()
+        (folder / "about-page.png").write_bytes(b"\x89PNG\r\n\x1a\nmade up")
+        (folder / "Bad Name.png").write_bytes(b"x")
+        self.assertEqual(["about-page.png"], self.state()["jobs"][0]["screenshots"])
+        url = f"http://127.0.0.1:{self.port}/api/jobs/{job['id']}/screenshots/about-page.png"
+        with urllib.request.urlopen(url) as response:
+            self.assertEqual(("image/png", b"\x89PNG\r\n\x1a\nmade up"),
+                             (response.headers["Content-Type"], response.read()))
+        for name in ("missing.png", "../job.json", "Bad%20Name.png"):
+            self.assertEqual(404, self.get(f"/api/jobs/{job['id']}/screenshots/{name}")[0], name)
+
     def test_only_the_page_and_job_documents_are_served(self):
         job = self.run_one()
         for path in (f"/api/jobs/{job['id']}/files/job.json", f"/api/jobs/{job['id']}/files/../../config.json",

@@ -734,6 +734,8 @@ class Runner:
                 report = ci.report(to_fix, github.failed_log)
                 if not report:
                     needs = f"CI fails and has no log the factory can read: {', '.join(failed)}"
+        if result == "passed":
+            found["ci_fixes"] = 0  # the limit is on fixes in a row, also along a track
         found["ci"] = {"state": result, "failed": failed if result in ("failed", "accepted") else []}
         new_red = [name for name in red if name not in job.get("named_red", [])]
         if base_done and new_red:

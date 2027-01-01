@@ -2,7 +2,7 @@
 
 A project on GitHub is cloned from GitHub and published as a pull request; no git runs in the engineer's
 working copy. Without GitHub, the factory/ branch is added to the engineer's repo, and only the merge is left.
-Nothing is ever merged or force-pushed.
+Nothing is ever merged into a base branch or force-pushed.
 """
 import os
 import re
@@ -13,6 +13,7 @@ from pathlib import Path
 import gitcmd
 import github as hub
 import guards
+import sandboxes
 import source
 
 
@@ -53,6 +54,11 @@ def section(text, heading):
     return match[1].strip() if match else ""
 
 
+def red_list(names):
+    """Check names for GitHub's markdown, as code so that none of it is read as anything else."""
+    return "".join(f"- `{name.replace('`', '')}`\n" for name in names)
+
+
 class Publisher:
     def __init__(self, home, github=None):
         self.home = home
@@ -84,6 +90,36 @@ class Publisher:
         gitcmd.git(clone, "fetch", "-q", "--prune", "origin", config=settings)
         return clone, gitcmd.text(clone, "rev-parse", f"origin/{facts.get('base_branch', 'main')}^{{commit}}")
 
+    def repo(self, project):
+        """owner/repo if CI results can be read for this project, else None."""
+        return github_repo(source.projects(self.home)[project]) if self.github else None
+
+    def rebase(self, clone, base, patch, onto):
+        """The change made on `base`, as a patch on `onto`, and the files where the two conflict.
+
+        A conflicting file is in the patch with git's conflict markers, for the builder to settle.
+        """
+        with _clones:
+            if not patch:
+                return b"", []
+            ours = gitcmd.text(clone, "commit-tree", self._tree(clone, base, patch), "-p", base, "-m", "the change")
+            try:
+                merged = gitcmd.git(clone, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z",
+                                    f"--merge-base={base}", onto, ours)
+            except gitcmd.GitError as error:
+                if error.status != 1:  # 1: merged, with conflicts
+                    raise
+                merged = error.output
+            tree, *conflicted = [part.decode(errors="replace") for part in merged.split(b"\0") if part]
+            return gitcmd.git(clone, "diff-tree", "-p", *sandboxes.PATCH[2:], onto, tree), conflicted
+
+    def _tree(self, clone, base, patch):
+        with tempfile.TemporaryDirectory() as scratch:  # a private index: nothing is checked out
+            env = {"GIT_INDEX_FILE": os.path.join(scratch, "index")}
+            gitcmd.git(clone, "read-tree", base, env=env)
+            gitcmd.git(clone, "apply", "--cached", "--binary", "--whitespace=nowarn", stdin=patch, env=env)
+            return gitcmd.text(clone, "write-tree", env=env)
+
     def publish(self, job, patch, message):
         """Returns what to record on the job. A job published before gets a new commit on top of that one.
 
@@ -110,7 +146,9 @@ class Publisher:
         if not repo:
             return {"commit": commit}
         url, warning = self._pull_request(repo, facts, job, message)
-        return {"commit": commit, "pr_url": url, "pr_warning": warning}
+        # which failing base checks the pull request's text names, so that later ones can be added
+        named = {} if job.get("pr_url") else {"named_red": job.get("base_red", [])}
+        return {"commit": commit, "pr_url": url, "pr_warning": warning, **named}
 
     def _commit(self, job, patch, message):
         if not patch:
@@ -118,19 +156,24 @@ class Publisher:
         clone, branch = self.home / "clones" / job["project"], f"refs/heads/{job['branch']}"
         if guards.inspect(clone, job["base_commit"], patch).ci:
             raise PublishError("the change touches CI config, which the factory never pushes")
-        with tempfile.TemporaryDirectory() as scratch:  # a private index: nothing is checked out
-            env = {"GIT_INDEX_FILE": os.path.join(scratch, "index")}
-            gitcmd.git(clone, "read-tree", job["base_commit"], env=env)
-            gitcmd.git(clone, "apply", "--cached", "--binary", "--whitespace=nowarn", stdin=patch, env=env)
-            tree = gitcmd.text(clone, "write-tree", env=env)
-        parent = job.get("commit") or job["base_commit"]
+        tree = self._tree(clone, job["base_commit"], patch)
+        parents = [job.get("commit") or job["base_commit"]]
+        if job.get("commit"):
+            try:
+                gitcmd.git(clone, "merge-base", "--is-ancestor", job["base_commit"], job["commit"])
+            except gitcmd.GitError:  # moved onto a newer base: a merge commit, so that nothing is forced
+                parents.append(job["base_commit"])
+            else:
+                if tree == gitcmd.text(clone, "rev-parse", f"{job['commit']}^{{tree}}"):
+                    return clone, job["commit"]  # published already: nothing to add
         try:  # made by an attempt that failed later on: use it again, or the push would not be a fast-forward
             made = gitcmd.text(clone, "rev-parse", "--verify", "-q", f"{branch}^{{commit}}")
-            if gitcmd.text(clone, "rev-parse", f"{made}^{{tree}}", f"{made}^").split() == [tree, parent]:
+            if gitcmd.text(clone, "rev-parse", f"{made}^{{tree}}", f"{made}^@").split() == [tree, *parents]:
                 return clone, made
         except gitcmd.GitError:
             pass
-        commit = gitcmd.text(clone, "commit-tree", tree, "-p", parent, "-m", message)
+        commit = gitcmd.text(clone, "commit-tree", tree, *(x for parent in parents for x in ("-p", parent)),
+                             "-m", message)
         gitcmd.git(clone, "update-ref", branch, commit)
         return clone, commit
 
@@ -148,6 +191,8 @@ class Publisher:
         why = section(decision.read_text(encoding="utf-8"), "Why") if decision.is_file() else ""
         body = (f"Factory job `{job['id']}` ({job.get('decision') or 'ready'}).\n\n"
                 f"## Request\n{job.get('feature', '')}\n\n## Review notes\n{why}\n")
+        if job.get("base_red"):
+            body += f"\n## Already failing on the base branch\n{red_list(job['base_red'])}"
         return self.github.create(repo, facts.get("base_branch", "main"), job["branch"], title, body, shots)
 
     def merged(self, job):

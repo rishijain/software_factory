@@ -10,7 +10,10 @@ import threading
 import time
 
 import agents as calling
+import ci
+import github as hub
 import guards
+import publishing
 import source
 import templates
 
@@ -26,6 +29,9 @@ CHOICES = {
 }
 LONGEST_NOTE = 2000
 LONGEST_SUBJECT = 200
+LONGEST_REASON = 1000  # of why a builder says a CI failure is not its change's doing
+CI_GRACE_SECONDS = 120  # GitHub takes a moment to list a pushed commit's checks
+BASE_SECONDS = 300  # how often a base branch's own checks are looked at
 
 
 def choices(job, running):
@@ -64,6 +70,10 @@ class NeedsHuman(Exception):
 class Over(Exception):
     """The job's pull request was merged or closed while the job was being worked on."""
 
+    def __init__(self, state):
+        super().__init__(state)
+        self.state = state
+
 
 # How a job ends when its change is merged, or its pull request closed, by the engineer.
 ENDED = {"merged": "merged", "closed": "its pull request was closed without merging"}
@@ -83,6 +93,7 @@ class Slot:
     def __init__(self, template=None):
         self.template = template
         self.halt = None  # "stop" or "reject", asked for its job
+        self.over = None  # "merged" or "closed", if its pull request became so
         self.live = set()  # its job's sandboxes
 
 
@@ -90,6 +101,32 @@ def unfinished(jobs):
     """{what a job is for: its id} for the jobs that are not over."""
     return {source.key(job.get("project"), job.get("feature", "")): job["id"]
             for job in jobs if job.get("stage") not in FINAL}
+
+
+def red_bases(home):
+    """{project: {"commit", "checks"}} for the base branches with failing checks."""
+    try:
+        return json.loads((home / "bases.json").read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return {}
+
+
+def ready_note(job):
+    """What there is to say about a ready job."""
+    if not job.get("pr_url"):
+        return f"committed to {job['branch']}; push or merge it yourself"
+    said = ["pull request open; merge it on GitHub"]
+    result = job.get("ci") or {}
+    failed = ", ".join(result.get("failed", []))
+    said.append({"pending": "CI is running", "waiting-base": "waiting for the base commit's CI",
+                 "passed": "CI passed", "cancelled": "CI was cancelled", "none": "no CI",
+                 "accepted": f"CI fails ({failed}), which you approved"}.get(result.get("state")))
+    if job.get("base_red"):
+        said.append(f"already failing on the base: {', '.join(job['base_red'])}")
+    if job.get("conflict"):
+        said.append("it conflicts with the base branch: Request changes to update it")
+    note = "; ".join(filter(None, said))
+    return note + (f" ({job['pr_warning']})" if job.get("pr_warning") else "")
 
 
 def paused(home):
@@ -147,6 +184,8 @@ class Runner:
             templates.in_use = self._templates_in_use
         self.slots = {}  # job id -> Slot, for the jobs running now
         self._stopping = False
+        self.ci_grace_seconds, self.base_seconds = CI_GRACE_SECONDS, BASE_SECONDS
+        self._base_looked = {}  # project -> when its base branch's checks were last read
         self._lock = threading.RLock()  # decisions arrive on the dashboard's threads
 
     # ---- taking work ----
@@ -300,8 +339,8 @@ class Runner:
                 raise Refused("write what should change")
             log.info("%s: the engineer chose %s", job_id, action)
             if running:  # the thread running it writes the outcome
-                halting = slot.halt
-                slot.halt = "reject" if "reject" in (action, halting) else "stop"
+                halting = slot.halt or slot.over
+                slot.halt = "reject" if "reject" in (action, slot.halt) else "stop"
                 if not halting:
                     threading.Thread(target=self._halting, args=(job_id, slot), daemon=True).start()
                 return
@@ -313,15 +352,27 @@ class Runner:
                 if note and action in ("retry", "request-changes"):
                     self._add_note(job_id, note)
                 if action == "approve":
-                    job.update(next="publish", decision="APPROVE (human)")
+                    if job.get("reason") in ("ci-failing", "not-this-change"):
+                        job["ci_accepted"] = job.get("commit")  # this commit's failure is not to be fixed again
+                    job.update(next="publish", decision="APPROVE (human)", fixing=False)
                 elif action == "request-changes":
-                    self._end_round(job)
-                    job.update(next="build", round_limit=job["round"] + self.settings.max_rounds,
-                               decision=None, subject=None)
-                    self._new_round(job)
-                job.update(stage="queued", reason=None, note=f"waiting for a slot ({action.replace('-', ' ')})",
-                           answered=datetime.datetime.now(datetime.timezone.utc).isoformat())
+                    # the running CI result no longer matters, and the automatic fixes start again
+                    (self.store.folder(job_id) / "ci-failure.md").unlink(missing_ok=True)
+                    job.update(ci=None, ci_fixes=0, ci_accepted=None, fixing=False,
+                               rebase=bool(job.get("conflict")))
+                    self._send_back(job)
+                self._queue_again(job, action.replace("-", " "))
             self.store.save(job)
+
+    def _send_back(self, job):
+        """Start a further round of building and review."""
+        self._end_round(job)
+        job.update(next="build", round_limit=job["round"] + self.settings.max_rounds, decision=None, subject=None)
+        self._new_round(job)
+
+    def _queue_again(self, job, why):
+        job.update(stage="queued", reason=None, note=f"waiting for a slot ({why})",
+                   answered=datetime.datetime.now(datetime.timezone.utc).isoformat())
 
     def _add_note(self, job_id, note):
         path = self.store.folder(job_id) / "rework.md"
@@ -342,19 +393,38 @@ class Runner:
     def _check_halt(self, job_id):
         if self._stopping:
             raise Shutdown
+        if self.slots[job_id].over:
+            raise Over(self.slots[job_id].over)
         if self.slots[job_id].halt:
             raise NeedsHuman("stopped by you", "stopped")
 
     # ---- what happens to published work ----
     def watch(self):
-        """End the jobs whose change was merged or whose pull request was closed, and close the pull
-        requests of rejected ones. For jobs no slot is working on."""
+        """End the jobs whose change was merged or whose pull request was closed, close the pull requests
+        of rejected ones, and follow CI and conflicts on the others."""
         for job in self.store.all():
             try:
-                if job["id"] not in self.running():
+                if job["id"] in self.running():
+                    self._look_at_running(job)
+                else:
                     self._look_at(job)
             except Exception as error:  # looked at again next time
                 log.warning("%s: could not check on its published change: %s", job["id"], error)
+        self._look_at_bases()
+
+    def _look_at_running(self, job):
+        """Merging or closing a pull request stops the work being done on it."""
+        url, github = job.get("pr_url"), self.publisher.github
+        if not url or not github or job.get("stage") in FINAL:
+            return
+        state = github.state(url)
+        with self._lock:
+            slot = self.slots.get(job["id"])
+            if state not in ENDED or not slot or slot.over:
+                return
+            slot.over = state
+            if not slot.halt:
+                threading.Thread(target=self._halting, args=(job["id"], slot), daemon=True).start()
 
     def _look_at(self, job):
         url, github = job.get("pr_url"), self.publisher.github
@@ -373,8 +443,149 @@ class Runner:
             state = github.state(url)
             if state in ENDED:
                 self._record(job["id"], stage=state, note=ENDED[state], pr_state=state, reason=None, answered=None)
+            elif job.get("stage") in ("ready", "needs-human"):
+                self._follow(job)
         elif job.get("commit") and self.publisher.merged(job):
             self._record(job["id"], stage="merged", note=ENDED["merged"], reason=None, answered=None)
+
+    def _follow(self, job):
+        """Record a published job's conflicts and CI result, and send it back if CI shows something to fix."""
+        url, github = job["pr_url"], self.publisher.github
+        conflict = github.conflicting(url)
+        found = {} if conflict is None else {"conflict": conflict}
+        if job["stage"] != "ready":
+            if found and conflict != bool(job.get("conflict")):
+                self._record(job["id"], **found)
+            return
+        repo = hub.repo_of(url)
+        checks = github.checks(repo, job["commit"])
+        published = datetime.datetime.fromisoformat(job.get("published") or job["updated"])
+        waited = (datetime.datetime.now(datetime.timezone.utc) - published).total_seconds() >= self.ci_grace_seconds
+        red, base_done = job.get("base_red", []), job.get("base_done", False)
+        if not base_done:
+            base = github.checks(repo, job["base_commit"])
+            red, state = ci.names(base), ci.overall(base)
+            base_done = state != "pending" and (state is not None or waited)
+        found.update(base_red=red, base_done=base_done)
+
+        state = ci.overall(checks)
+        if state in (None, "pass") and not waited:
+            state = "pending"  # more checks may still be listed
+        failed = ci.names(checks)
+        result, needs, report = "pending", None, None
+        if state is None:
+            result = "none"
+        elif state in ("pass", "cancel"):
+            result = "passed" if state == "pass" else "cancelled"
+        elif state == "fail" and not base_done:
+            result = "waiting-base"
+        elif state == "fail":
+            to_fix = [check for check in checks if check["bucket"] == "fail" and ci.names([check])[0] not in red]
+            failed = ci.names(to_fix)
+            if not to_fix:
+                result = "passed"  # apart from what fails without the change
+            elif job.get("ci_accepted") == job["commit"]:
+                result = "accepted"
+            elif job.get("ci_fixes", 0) >= self.settings.max_ci_fixes:
+                result = "failed"
+                needs = (f"CI still fails after {job.get('ci_fixes', 0)} automatic fixes: {', '.join(failed)}")
+            else:
+                result = "failed"
+                report = ci.report(to_fix, github.failed_log)
+                if not report:
+                    needs = f"CI fails and has no log the factory can read: {', '.join(failed)}"
+        found["ci"] = {"state": result, "failed": failed if result in ("failed", "accepted") else []}
+        new_red = [name for name in red if name not in job.get("named_red", [])]
+        if base_done and new_red:
+            warning = github.comment(url, "Also failing on the base branch, so not this change's to fix:\n\n"
+                                     + publishing.red_list(new_red), [])
+            if not warning:
+                found["named_red"] = red
+        self._followed(job, found, needs, report)
+
+    def _followed(self, seen, found, needs, report):
+        """Apply what `_follow` found, unless the job has been decided or taken meanwhile."""
+        with self._lock:
+            job = self.store.load(seen["id"])
+            if not job or job["id"] in self.slots or job.get("stage") != "ready" or job["commit"] != seen["commit"]:
+                return
+            before = dict(job)
+            job.update(found)
+            self._save_red(job)
+            if report:
+                write(self.store.folder(job["id"]) / "ci-failure.md", report)
+                self._send_back(job)
+                job.update(ci_fixes=job.get("ci_fixes", 0) + 1, fixing=True)
+                self._queue_again(job, f"CI fix {job['ci_fixes']} of {self.settings.max_ci_fixes}: "
+                                       f"{', '.join(job['ci']['failed'])}")
+            elif needs:
+                job.update(stage="needs-human", reason="ci-failing", note=needs)
+            else:
+                job["note"] = ready_note(job)
+            if job == before:
+                return
+            self.store.save(job)
+        log.info("%s: %s %s", job["id"], job["stage"], job["note"])
+
+    # ---- the base branch's own checks ----
+    def _save_red(self, job):
+        """Keep the job's list of checks red on its base where its agents are given it."""
+        path = self.store.folder(job["id"]) / "base-red.md"
+        if job.get("base_red"):
+            write(path, ci.red_note(job["base_red"]))
+        else:
+            path.unlink(missing_ok=True)
+
+    def _read_base(self, job, latest=None):
+        """Learn what is red on the job's base so far, without waiting for checks still running.
+        If that base is the base branch's latest commit, the project's mark is brought up to date."""
+        if job.get("base_done"):
+            return
+        try:
+            repo = self.publisher.repo(job["project"])
+            if not repo:
+                return
+            checks = self.publisher.github.checks(repo, job["base_commit"])
+        except Exception as error:  # looked at again before the next step, and once published
+            log.warning("%s: could not read the base commit's CI: %s", job["id"], error)
+            return
+        if job["base_commit"] == latest:
+            self._mark_base(job["project"], latest, checks)
+        job.update(base_red=ci.names(checks), base_done=ci.overall(checks) not in (None, "pending"))
+        self._save_red(job)
+        self.store.save(job)
+
+    def _look_at_bases(self):
+        """Mark the projects whose base branch is red, and unmark those that are green again."""
+        if not self.publisher.github:
+            return
+        wanted = set(red_bases(self.home)) | {job["project"] for job in self.store.all()
+                                              if job.get("stage") not in FINAL}
+        for project in sorted(wanted):
+            if time.monotonic() - self._base_looked.get(project, float("-inf")) < self.base_seconds:
+                continue
+            self._base_looked[project] = time.monotonic()
+            try:
+                repo = self.publisher.repo(project)
+                if repo:
+                    _, latest = self.publisher.prepare(project)
+                    self._mark_base(project, latest, self.publisher.github.checks(repo, latest))
+            except Exception as error:
+                log.warning("%s: could not read its base branch's CI: %s", project, error)
+
+    def _mark_base(self, project, commit, checks):
+        red, state = ci.names(checks), ci.overall(checks)
+        with self._lock:
+            marked = red_bases(self.home)
+            before = dict(marked)
+            if red:
+                if project not in marked:
+                    log.warning("%s: its base branch is red: %s", project, ", ".join(red))
+                marked[project] = {"commit": commit, "checks": red}
+            elif state not in (None, "pending"):
+                marked.pop(project, None)
+            if marked != before:
+                write(self.home / "bases.json", json.dumps(marked, indent=2))
 
     def _record(self, job_id, **changes):
         """Change a job that is not running, unless it has been ended or taken meanwhile."""
@@ -391,15 +602,10 @@ class Runner:
         log.info("%s: started at %s", job["id"], job["next"])
         try:
             self._drive(job)
-            if job.get("pr_url"):
-                note = "pull request open; merge it on GitHub"
-                if job.get("pr_warning"):
-                    note += f" ({job['pr_warning']})"
-            else:
-                note = f"committed to {job['branch']}; push or merge it yourself"
-            outcome = {"stage": "ready", "reason": None, "note": note}
-        except Over:
-            outcome = {"stage": job["pr_state"], "reason": None, "note": ENDED[job["pr_state"]]}
+            job.update(ci=None, conflict=False, fixing=False, published=now())  # CI starts over
+            outcome = {"stage": "ready", "reason": None, "note": ready_note(job)}
+        except Over as over:
+            outcome = {"stage": over.state, "reason": None, "note": ENDED[over.state], "pr_state": over.state}
         except NeedsHuman as error:
             outcome = {"stage": "needs-human", "reason": error.reason, "note": str(error)}
         except Exception as error:  # never leave a job looking as if it were still running
@@ -413,8 +619,10 @@ class Runner:
     def _finish(self, job, outcome):
         """Record how the run ended and free the slot, in one go, so that no decision falls between."""
         with self._lock:
-            halt = self.slots[job["id"]].halt
-            if halt == "reject":
+            halt, over = self.slots[job["id"]].halt, self.slots[job["id"]].over
+            if over and halt != "reject":
+                outcome = {"stage": over, "reason": None, "note": ENDED[over], "pr_state": over}
+            elif halt == "reject":
                 outcome = {"stage": "rejected", "reason": None, "note": "rejected by you",
                            "decision": "REJECT (human)"}
             elif halt and outcome["reason"] == "failed":
@@ -444,6 +652,9 @@ class Runner:
         folder = self.store.folder(job["id"])
         clone, latest = self._step(job, "preparing the clone", lambda: self.publisher.prepare(job["project"]))
         job["base_commit"] = job["base_commit"] or latest
+        if job.get("rebase"):
+            self._step(job, "bringing the change onto the latest base", lambda: self._rebase(job, clone, latest))
+        self._read_base(job, latest)
         with contextlib.ExitStack() as kept:  # the builder's sandbox lasts while there are rounds
             builder = None
 
@@ -476,6 +687,21 @@ class Runner:
             self._approve(job, clone)
         self._publish(job, clone)
 
+    def _rebase(self, job, clone, latest):
+        """Move the job onto the latest base, leaving any conflicts in the change for the builder."""
+        folder = self.store.folder(job["id"])
+        if latest != job["base_commit"]:
+            patch, conflicted = self.publisher.rebase(clone, job["base_commit"], saved_patch(folder), latest)
+            if conflicted:
+                self._add_note(job["id"], "The base branch has moved on, and the change is now on the latest one. "
+                                          "Settle the conflicts marked in these files, keeping what both sides "
+                                          f"meant to do: {named(conflicted)}")
+            write(folder / "change.patch", patch)
+            job.update(base_commit=latest, base_red=[], base_done=False)
+            self._save_red(job)
+        job["rebase"] = False
+        self.store.save(job)
+
     def _end_round(self, job):
         if len(job["history"]) < job["round"]:
             job["history"].append(dict(job["reviews"]))
@@ -486,19 +712,39 @@ class Runner:
     def _build(self, job, clone, sandbox):
         folder = self.store.folder(job["id"])
         self._move(job, "build")
+        self._read_base(job)
         try:
-            report = self._step(job, "build", lambda: self._call(
+            built = self._step(job, "build", lambda: self._call(
                 "builder", sandbox, job, spec=read_text(folder / "spec.md"),
-                reviews=saved_reviews(folder, job["round"] - 1)))["report"]
+                reviews=saved_reviews(folder, job["round"] - 1)))
             patch, shots = sandbox.staged_patch(), sandbox.screenshots()
         except Exception:
             self._salvage(job, clone, sandbox)
             raise
+        report = built["report"]
+        if job.get("fixing"):  # the first build of a CI fix
+            self._check_ci_fix(job, built, patch)
+            job["fixing"] = False
         change = self._keep_patch(clone, job, patch)  # work is saved out of the sandbox
         self._save_screenshots(folder, shots)
-        write(folder / "build.md", read_text(folder / "build.md") + f"## Round {job['round']}\n\n{report}\n")
+        self._add_build(job, report)
         refuse_ci(change)
         job["next"] = "review"
+
+    def _add_build(self, job, report):
+        path = self.store.folder(job["id"]) / "build.md"
+        write(path, read_text(path) + f"## Round {job['round']}\n\n{report}\n")
+
+    def _check_ci_fix(self, job, built, patch):
+        """A failure that is not the change's doing, or a fix that fixes nothing, goes to the engineer."""
+        why = " ".join(built["not_this_change"].split())[:LONGEST_REASON]
+        unchanged = patch == saved_patch(self.store.folder(job["id"]))
+        if why or unchanged:
+            self._add_build(job, built["report"])
+        if why:
+            raise NeedsHuman(f"CI failed, but not because of this change: {why}", "not-this-change")
+        if unchanged:
+            raise NeedsHuman("CI still fails, and the fix changed nothing", "ci-failing")
 
     def _keep_patch(self, clone, job, patch):
         """Save a change from a sandbox, unless it is one that must not come out."""
@@ -539,6 +785,7 @@ class Runner:
     def _review(self, job, clone):
         """The reviewers still to report this round, in parallel, sharing one fresh sandbox."""
         self._move(job, "review")
+        self._read_base(job)
         folder = self.store.folder(job["id"])
         round_folder = folder / f"round-{job['round']}"
         wanted = [kind for kind in calling.REVIEWERS if job["reviews"][kind] == "pending"]
@@ -595,7 +842,7 @@ class Runner:
         job.update(self._step(job, "publishing", lambda: self.publisher.publish(
             job, patch, job.get("subject") or job["title"]), "publishing"))
         if job.get("pr_state") in ENDED:
-            raise Over
+            raise Over(job["pr_state"])
 
     def _call(self, role, sandbox, job, **inputs):
         return calling.call(self.agents, role, sandbox, {"job": dict(job), **inputs})

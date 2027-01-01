@@ -1,7 +1,8 @@
-"""GitHub, through `gh`: pull requests only. Pushing is git's job (publishing.py).
+"""GitHub, through `gh`: pull requests and CI results. Pushing is git's job (publishing.py).
 
 fakes.FakeGitHub stands in for it in tests.
 """
+import json
 import os
 import re
 import subprocess
@@ -9,6 +10,7 @@ import subprocess
 URL = re.compile(r"^(?:https://(?:[^@/]+@)?github\.com/|git@github\.com:|ssh://git@github\.com/|"
                  r"ssh://git@ssh\.github\.com:443/)([^/]+/[^/]+?)(?:\.git)?/?$")
 PR_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
+ACTIONS_JOB = re.compile(r"^https://github\.com/([^/]+/[^/]+)/actions/runs/\d+/job/(\d+)")
 
 
 class GitHubError(RuntimeError):
@@ -44,6 +46,22 @@ def _gh(*args):
         raise GitHubError(f"gh {args[0]} {args[1]}: {(done.stderr or done.stdout).strip()[-600:]}",
                           done.stdout.strip())
     return done.stdout.strip()
+
+
+def repo_of(pull_request_url):
+    """owner/repo of a pull request's URL."""
+    return "/".join(pull_request_url.split("/")[3:5])
+
+
+def _bucket(status, conclusion):
+    """A check run as "pass", "fail", "pending", "cancel" or "skip"."""
+    if status != "completed":
+        return "pending"
+    if conclusion in ("success", "neutral"):
+        return "pass"
+    if conclusion in ("skipped", "stale"):
+        return "skip"
+    return "cancel" if conclusion == "cancelled" else "fail"
 
 
 def _attach(shots):
@@ -91,3 +109,28 @@ class GitHub:
 
     def close(self, url):
         _gh("pr", "close", url)
+
+    def conflicting(self, url):
+        """Whether the pull request conflicts with its base, or None while GitHub is still working that out."""
+        found = _gh("pr", "view", url, "--json", "mergeable", "--jq", ".mergeable")
+        return {"CONFLICTING": True, "MERGEABLE": False}.get(found)
+
+    def checks(self, repo, commit):
+        """The CI results for exactly this commit: [{"name", "bucket", "link"}]."""
+        def listed(path, jq):
+            output = _gh("api", "--paginate", f"repos/{repo}/commits/{commit}/{path}?per_page=100", "--jq", jq)
+            return [json.loads(line) for line in output.splitlines() if line.strip()]
+
+        runs = [{"name": run["name"], "bucket": _bucket(run["status"], run["conclusion"]),
+                 "link": run["html_url"] or ""}
+                for run in listed("check-runs", ".check_runs[] | {name, status, conclusion, html_url}")]
+        # services that report a commit status, not a check run
+        states = {"success": "pass", "pending": "pending"}
+        return runs + [{"name": status["context"], "bucket": states.get(status["state"], "fail"),
+                        "link": status["target_url"] or ""}
+                       for status in listed("status", ".statuses[] | {context, state, target_url}")]
+
+    def failed_log(self, link):
+        """The log of a check's failed steps, or None if it is not a GitHub Actions job."""
+        match = ACTIONS_JOB.match(link)
+        return _gh("run", "view", "--repo", match[1], "--job", match[2], "--log-failed") if match else None

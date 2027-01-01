@@ -124,6 +124,8 @@ def status(home):
     for line, _, why in source.QueueSource(home).pending(jobs.unfinished(found)):
         if why:
             print(f"  not started: {line}  ({why})")
+    for project, base in jobs.red_bases(home).items():
+        print(f"  red base: {project}  ({', '.join(base['checks'])})")
     for project, template in templates.states(home).items():
         if template.get("status") == "failed":
             print(f"  held: {project}  ({template.get('note')}; log: {home / 'templates' / f'{project}.log'})")

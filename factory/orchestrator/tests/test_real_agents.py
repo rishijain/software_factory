@@ -102,7 +102,7 @@ class StandIn:
         structured = scripted or (
             {"verdict": "PASS", "findings": [], "verified": ["read it"]} if role.startswith("reviewer-") else
             {"decision": "APPROVE", "why": ["fine"], "for_human": "", "commit_message": "Do it"}
-            if role == "approver" else {"report": f"from {role}"})
+            if role == "approver" else {"report": f"from {role}", "not_this_change": ""})
         events = [{"type": "system"}, {"type": "result", "is_error": False, "session_id": f"s{len(self.calls)}",
                                        "structured_output": structured}]
         if structured == "no-result":

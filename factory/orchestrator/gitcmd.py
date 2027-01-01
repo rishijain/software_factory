@@ -4,7 +4,9 @@ import subprocess
 
 
 class GitError(RuntimeError):
-    pass
+    def __init__(self, message, status=None, output=b""):
+        super().__init__(message)
+        self.status, self.output = status, output
 
 
 def git(cwd, *args, stdin=None, env=None, config=()):
@@ -13,7 +15,8 @@ def git(cwd, *args, stdin=None, env=None, config=()):
         ["git", *(x for one in ("core.hooksPath=/dev/null", *config) for x in ("-c", one)), *args], cwd=cwd, input=stdin, capture_output=True, timeout=600,
         env={"GIT_SSH_COMMAND": "ssh -o BatchMode=yes", **os.environ, "GIT_TERMINAL_PROMPT": "0", **(env or {})})
     if done.returncode:
-        raise GitError(f"git {args[0]}: {done.stderr.decode(errors='replace').strip()[-600:]}")
+        raise GitError(f"git {args[0]}: {done.stderr.decode(errors='replace').strip()[-600:]}", done.returncode,
+                       done.stdout)
     return done.stdout
 
 

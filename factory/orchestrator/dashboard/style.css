@@ -57,8 +57,8 @@ pre { white-space: pre-wrap; background: var(--raised); border: 1px solid var(--
 .actions button.reject, .actions button.stop, #d-error { color: var(--human); }
 #templates { display: flex; flex-wrap: wrap; gap: 10px; padding: 0 24px 14px; }
 .template { width: 320px; align-items: flex-start; }
-.template.failed { border-color: var(--human); }
-.template.failed .note { background: var(--human-bg); color: var(--human); }
+.template.failed, .template.red { border-color: var(--human); }
+.template.failed .note, .template.red .note, .card .note.warn { background: var(--human-bg); color: var(--human); }
 .template button { font-size: 12px; border: 1px solid var(--line); background: var(--panel); border-radius: 999px; padding: 4px 11px; }
 @media (max-width: 720px) {
   #templates { padding: 0 16px 14px; }

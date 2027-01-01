@@ -169,7 +169,18 @@ orchestrator clones it from GitHub, branches from GitHub's base branch, pushes `
 request with the screenshots, using your signed-in `gh`. It runs no git in your working copy. Without GitHub it
 commits and adds the `factory/<id>` branch to your repo. Nothing is merged or force-pushed. The job is `ready` once
 published, and ends when you merge or close the pull request (checked every 30 seconds), or when the branch is in
-your base branch. With `start --fake`, nothing is sent to GitHub. CI is not watched yet (ticket 10).
+your base branch. With `start --fake`, nothing is sent to GitHub.
+
+### CI
+For each `ready` pull request the orchestrator reads CI every 30 seconds. A check that fails there and did not fail
+on the commit the job branched from sends the job back to the builder, with the failed GitHub Actions logs, at most
+`max_ci_fixes` times (`factory/config.json`); the fix is pushed on top. Then, or if there is no log to read, or the
+builder says the failure is not its change's doing, the job waits for you: Approve, Request changes or Reject.
+Request changes starts the count again. Merging or closing the pull request stops any rework.
+
+Checks already failing on the base are left alone, and named in the pull request and on the dashboard, which also
+marks a project whose base branch is red. A merge conflict is only shown; Request changes brings the job onto the
+latest base, and pushes the result as a merge commit.
 
 An answered job waits for a slot, ahead of new queue lines, and carries on from where it stopped. Your notes are in
 its `rework.md`, which the agents read. The old `factory/dashboard.py` uses the same port, so don't run both.

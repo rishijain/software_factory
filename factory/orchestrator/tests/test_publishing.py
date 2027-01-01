@@ -33,7 +33,9 @@ class Published(FactoryCase):
         return self.runner.store.load(JOB)
 
 
-class OnGitHub(Published):
+class GitHubCase(Published):
+    """A job of a project on GitHub. No tests of its own, so that other files can build on it."""
+
     def setUp(self):
         super().setUp()
         self.remote = self.home.parent / "github.git"
@@ -49,6 +51,8 @@ class OnGitHub(Published):
         pull, = self.hub.pulls.values()
         return pull
 
+
+class OnGitHub(GitHubCase):
     def test_queue_line_to_pull_request_to_merged(self):
         job = self.run_next()
         self.assertEqual(("ready", "pull request open; merge it on GitHub"), (job["stage"], job["note"]))

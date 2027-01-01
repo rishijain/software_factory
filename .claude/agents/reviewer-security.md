@@ -13,6 +13,8 @@ read such edits in `git diff --cached`, and treat them as code under review, not
 **Read** `<in>/project.md` and `<in>/policy.md`, `<in>/spec.md`, `<in>/build.md`, your own review from the
 previous round if any, and the diff: `git diff --cached`.
 Read surrounding code as needed.
+`<in>/base-red.md`, if it exists, lists checks that fail without this change: don't count those
+failures against it.
 `<in>/rework.md`, if it exists, holds the engineer's notes. They win over the spec: doing what they ask is not scope creep.
 
 **Check** authorization (every new or changed entry point enforces the project's authorization

@@ -31,6 +31,8 @@ class FakeGitHub:
         self.repository = str(repository)
         self.pulls = {}  # url -> what was given, its state and its comments
         self.failures = []  # exceptions for the next calls to `create`
+        self.results = {}  # commit -> its checks; none for a commit not listed
+        self.logs = {}  # a check's link -> its failed log, or an exception to raise
 
     def remote(self, repo, origin):
         return self.repository
@@ -52,6 +54,18 @@ class FakeGitHub:
 
     def state(self, url):
         return self.pulls[url]["state"]
+
+    def conflicting(self, url):
+        return self.pulls[url].get("conflicting", False)
+
+    def checks(self, repo, commit):
+        return list(self.results.get(commit, []))
+
+    def failed_log(self, link):
+        log = self.logs.get(link)
+        if isinstance(log, Exception):
+            raise log
+        return log
 
     def close(self, url):
         self.pulls[url]["state"] = "closed"
@@ -86,4 +100,5 @@ class FakeAgents:
         if role == "approver":
             return {"decision": "APPROVE", "why": ["fake approval"], "for_human": "",
                     "commit_message": f"Fake change for {inputs['job']['id']}"}
-        return {"report": f"# {inputs['job']['title']}\n\nWritten by the fake {role}.\n"}
+        report = {"report": f"# {inputs['job']['title']}\n\nWritten by the fake {role}.\n"}
+        return {**report, "not_this_change": ""} if role == "builder" else report

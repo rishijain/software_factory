@@ -9,3 +9,4 @@ factory/orchestrator.lock
 factory/orchestrator.log
 factory/paused
 __pycache__/
+factory/bases.json

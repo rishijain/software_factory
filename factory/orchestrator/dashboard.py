@@ -21,7 +21,8 @@ ADDRESS = "127.0.0.1"
 PAGE = Path(__file__).parent / "dashboard"
 ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
           "/style.css": ("style.css", "text/css")}
-DOCUMENT = re.compile(r"spec\.md|build\.md|decision\.md|rework\.md|round-\d+/review-(security|ux|ui|code)\.md")
+DOCUMENT = re.compile(r"spec\.md|build\.md|decision\.md|rework\.md|base-red\.md|ci-failure\.md|"
+                      r"round-\d+/review-(security|ux|ui|code)\.md")
 DOCUMENT_URL = re.compile(r"/api/jobs/(\d+-[a-z0-9-]+)/files/(.+)")
 LOG_URL = re.compile(r"/api/templates/([A-Za-z0-9_][A-Za-z0-9_.-]*)/log")
 DECISION_URL = re.compile(r"/api/jobs/(\d+-[a-z0-9-]+)/(approve|request-changes|retry|reject|stop|mark-merged)")
@@ -70,6 +71,8 @@ def state(home, active):
             "waiting": [{"line": line, "why": why or _wait(built.get(project), paused, settled)}
                         for line, project, why in waiting],
             "paused": paused,
+            "red_bases": [{"project": name, "checks": one["checks"]}
+                          for name, one in jobs.red_bases(home).items() if name in registry],
             "templates": [{"project": name, "status": one["status"], "note": one.get("note", "")}
                           for name, one in built.items()],
             "problem": problem}
@@ -96,10 +99,12 @@ def _job(folder, job, registry, running):
     if interrupted:
         note = "Stopped partway. Resuming is not built yet (ticket 12)."
     names = ["spec.md", "build.md"] + [f"round-{n}/review-{kind}.md" for n in range(1, job.get("round", 0) + 1)
-                                       for kind in ("security", "ux", "ui", "code")] + ["decision.md", "rework.md"]
+                                       for kind in ("security", "ux", "ui", "code")] \
+        + ["decision.md", "rework.md", "base-red.md", "ci-failure.md"]
     return {**{key: job.get(key) for key in ("id", "project", "title", "round", "round_limit", "decision",
                                               "branch", "updated", "pr_url")},
-            "stage": stage, "note": note, "interrupted": interrupted, "rounds": rounds,
+            "stage": stage, "note": note, "base_red": job.get("base_red") or [],
+            "conflict": bool(job.get("conflict")) and stage not in jobs.FINAL, "interrupted": interrupted, "rounds": rounds,
             "files": [name for name in names if (folder / name).is_file()],
             "actions": list(jobs.choices(job, job["id"] in running)),
             "next_steps": _next_steps(job, registry)}

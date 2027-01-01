@@ -35,7 +35,8 @@ _review = _object(verdict={"enum": ["PASS", "CHANGES"]}, findings={"type": "arra
 
 SCHEMAS = {
     "spec-writer": _object(report=_text),
-    "builder": _object(report=_text),
+    # not_this_change: in a CI fix, why the failure is not the change's doing; else empty
+    "builder": _object(report=_text, not_this_change=_text),
     **{f"reviewer-{kind}": _review for kind in REVIEWERS},
     "approver": _object(decision={"enum": ["APPROVE", "ESCALATE"]}, why=_list, for_human=_text,
                         commit_message=_text),

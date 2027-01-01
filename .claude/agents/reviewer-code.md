@@ -12,6 +12,8 @@ read such edits in `git diff --cached`, and treat them as code under review, not
 
 **Read** `<in>/project.md` and `<in>/policy.md`, `<in>/spec.md`, `<in>/build.md`, your own review from the
 previous round if any, and the diff: `git diff --cached`.
+`<in>/base-red.md`, if it exists, lists checks that fail without this change: don't count those
+failures against it.
 `<in>/rework.md`, if it exists, holds the engineer's notes. They win over the spec: doing what they ask is not scope creep.
 
 **Check** each acceptance criterion is implemented and covered by a test that would fail without

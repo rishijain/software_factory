@@ -36,6 +36,11 @@ function card(job) {
   job.rounds.forEach((verdicts, i) => button.append(chips(verdicts, i + 1)));
   if (job.round) button.append(el("span", "muted", `Round ${job.round} of ${job.round_limit}`));
   if (job.note) button.append(el("span", "note", job.note));
+  // A ready job's note says these already.
+  if (job.conflict && job.stage !== "ready") button.append(el("span", "note warn", "Merge conflict with the base branch"));
+  if (job.base_red.length && job.stage !== "ready") {
+    button.append(el("span", "note warn", `Red on the base: ${job.base_red.join(", ")}`));
+  }
   button.addEventListener("click", () => open(job.id));
   return button;
 }
@@ -49,6 +54,13 @@ function templateCard(template) {
   card.append(el("strong", "", building ? `${template.project}: building its template` : `${template.project}: held`));
   if (!building) card.append(el("span", "note", `Its work starts once this is fixed. ${template.note}`));
   card.append(log);
+  return card;
+}
+
+function redCard(base) {
+  const card = el("div", "card template red");
+  card.append(el("strong", "", `${base.project}: its base branch is red`),
+              el("span", "note", `Failing there: ${base.checks.join(", ")}. Its jobs still start, and don't fix these.`));
   return card;
 }
 
@@ -91,8 +103,8 @@ function render() {
   $("pause").textContent = state.paused ? "Resume new work" : "Pause new work";
   $("paused").hidden = !state.paused;
   $("paused").textContent = state.paused ? "Paused: no new queue lines start. Jobs already taken carry on." : "";
-  $("templates").replaceChildren(...state.templates.map(templateCard));
-  $("templates").hidden = !state.templates.length;
+  $("templates").replaceChildren(...state.red_bases.map(redCard), ...state.templates.map(templateCard));
+  $("templates").hidden = !state.templates.length && !state.red_bases.length;
   if (openId) show();
 }
 

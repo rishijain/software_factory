@@ -16,6 +16,7 @@ from pathlib import Path
 import jobs
 import source
 import templates
+import tracks
 
 ADDRESS = "127.0.0.1"
 PAGE = Path(__file__).parent / "dashboard"
@@ -61,7 +62,7 @@ def state(home, active):
     try:
         registry = source.projects(home)
         queue = source.QueueSource(home)
-        waiting, settled = queue.pending(jobs.unfinished(found)), queue.settled()
+        waiting, settled = queue.pending(jobs.unfinished(found), tracks.states(found)), queue.settled()
     except (OSError, ValueError, KeyError, TypeError) as error:
         registry, waiting, settled, problem = {}, [], True, f"Can't read the queue or projects.json: {error}"
     built = {name: one for name, one in templates.states(home).items()
@@ -102,7 +103,7 @@ def _job(folder, job, registry, running):
                                        for kind in ("security", "ux", "ui", "code")] \
         + ["decision.md", "rework.md", "base-red.md", "ci-failure.md"]
     return {**{key: job.get(key) for key in ("id", "project", "title", "round", "round_limit", "decision",
-                                              "branch", "updated", "pr_url")},
+                                              "branch", "track", "updated", "pr_url")},
             "stage": stage, "note": note, "base_red": job.get("base_red") or [],
             "conflict": bool(job.get("conflict")) and stage not in jobs.FINAL, "interrupted": interrupted, "rounds": rounds,
             "files": [name for name in names if (folder / name).is_file()],

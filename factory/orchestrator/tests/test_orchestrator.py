@@ -140,8 +140,8 @@ class Source(FactoryCase):
     def test_unusable_lines_are_left_and_reported(self):
         self.queue("- [ ] [nope] x", "- [ ] no tag", "- [ ] [app] parent", "  - [ ] child", "- [ ] [app] good")
         runner = cli.build_runner(self.home, fakes.FakeAgents(), fakes.FakeSandboxes())
-        self.assertEqual(["good"], [item.text for item in runner.source.usable()])
-        self.assertEqual(3, len([why for _, _, why in runner.source.pending() if why]))
+        self.assertEqual(["child", "good"], [item.text for item in runner.source.usable()])
+        self.assertEqual(2, len([why for _, _, why in runner.source.pending() if why]))
 
     def test_marking_keeps_the_rest_of_the_file(self):
         (self.home / "queue.md").write_bytes(b"note\r\n- [ ] [app] Add a thing\r\n- [x] old\r\n")

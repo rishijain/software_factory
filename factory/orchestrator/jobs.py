@@ -16,10 +16,11 @@ import guards
 import publishing
 import source
 import templates
+import tracks
 
 log = logging.getLogger("orchestrator")
 
-FINAL = ("merged", "closed", "rejected")
+FINAL = tracks.FINAL
 # What the engineer may do with a job in needs-human, by why it is there.
 CHOICES = {
     **dict.fromkeys(("escalated", "rounds", "ci-failing", "not-this-change", "agent-files"),
@@ -36,6 +37,13 @@ BASE_SECONDS = 300  # how often a base branch's own checks are looked at
 
 def choices(job, running):
     """What the engineer may do with a job now. `running`: a slot is working on it."""
+    found = _choices(job, running)
+    if job.get("track") and job.get("commit"):  # it is in a branch that later subtasks build on
+        return tuple(action for action in found if action != "reject")
+    return found
+
+
+def _choices(job, running):
     if job.get("stage") in FINAL:
         return ()
     if running:
@@ -99,7 +107,7 @@ class Slot:
 
 def unfinished(jobs):
     """{what a job is for: its id} for the jobs that are not over."""
-    return {source.key(job.get("project"), job.get("feature", "")): job["id"]
+    return {source.key(job.get("project"), job.get("feature", ""), job.get("parent")): job["id"]
             for job in jobs if job.get("stage") not in FINAL}
 
 
@@ -113,9 +121,10 @@ def red_bases(home):
 
 def ready_note(job):
     """What there is to say about a ready job."""
+    left = f"{job['left']} subtask(s) still to do" if job.get("left") else None
     if not job.get("pr_url"):
-        return f"committed to {job['branch']}; push or merge it yourself"
-    said = ["pull request open; merge it on GitHub"]
+        return f"committed to {job['branch']}; {left or 'push or merge it yourself'}"
+    said = [f"pull request open; {left}" if left else "pull request open; merge it on GitHub"]
     result = job.get("ci") or {}
     failed = ", ".join(result.get("failed", []))
     said.append({"pending": "CI is running", "waiting-base": "waiting for the base commit's CI",
@@ -230,19 +239,26 @@ class Runner:
         with self._lock:
             if paused(self.home):  # asked for while a template was being built
                 return None
+            track = None
+            if item.parent is not None:
+                used = {job.get("track") for job in self.store.all()} | self.source.marks()
+                track = item.track or tracks.new_name(item.parent, used)
             job_id = self.store.claim_id(item.text)
             job = {"id": job_id, "project": item.project, "title": item.text, "feature": item.text,
                    "source": {"type": item.origin}, "branch": f"factory/{job_id}", "base_commit": None,
                    "stage": "queued", "next": "spec", "round": 0, "round_limit": self.settings.max_rounds,
                    "reviews": dict.fromkeys(calling.REVIEWERS, "pending"), "history": [], "decision": None,
-                   "reason": None, "note": "", "created": now()}
+                   "reason": None, "note": "", "created": now(), "holding": True}
+            if track:
+                job.update(track=track, parent=item.parent, branch=f"factory/{track}")
             if template:
                 job["template"] = template
             self.slots[job_id] = Slot(template)
             self.store.save(job)
         marked = False
         try:
-            marked = self.source.taken(item, job_id)
+            with self._lock:  # the queue is also written to check off finished tracks
+                marked = self.source.taken(item, job_id, track)
         finally:
             if not marked:  # the line changed under us: no job after all
                 with self._lock:
@@ -258,15 +274,17 @@ class Runner:
 
         for job in sorted(filter(waits, self.store.all()), key=lambda job: job["answered"]):
             template = None
-            if self.templates and job["next"] != "publish":  # publishing needs no sandbox
+            # publishing needs no sandbox, unless a track has moved under the job and it must be built again
+            if self.templates and (job["next"] != "publish" or job.get("track")):
                 try:
                     template = self.templates.ensure(job["project"])
                 except templates.Held:
                     continue
             with self._lock:
                 job = self.store.load(job["id"])  # it may have been rejected meanwhile
-                if not waits(job):
+                if not waits(job) or self._held_by_another(job):
                     continue
+                job["holding"] = True
                 self.slots[job["id"]] = Slot(template)
                 job["answered"] = None
                 if template:
@@ -302,7 +320,8 @@ class Runner:
     def _next_item(self):
         """The first queued item whose project is not held, and the template to run it on."""
         held = set()
-        for item in self.source.usable(unfinished(self.store.all())):
+        found = self.store.all()
+        for item in self.source.usable(unfinished(found), tracks.states(found)):
             if not self.templates:
                 return item, None
             if item.project not in held:
@@ -346,6 +365,8 @@ class Runner:
                 return
             if action == "mark-merged":
                 job.update(stage="merged", reason=None, note="marked as merged by you", answered=None)
+                for other in self._below(job):  # the merge took what it was built on with it
+                    self._record(other["id"], stage="merged", note=ENDED["merged"], reason=None, answered=None)
             elif action == "reject":
                 job.update(stage="rejected", decision="REJECT (human)", note="rejected by you", answered=None)
             else:
@@ -361,6 +382,7 @@ class Runner:
                     job.update(ci=None, ci_fixes=0, ci_accepted=None, fixing=False,
                                rebase=bool(job.get("conflict")))
                     self._send_back(job)
+                job["holding"] = not self._held_by_another(job)  # else it waits for the track
                 self._queue_again(job, action.replace("-", " "))
             self.store.save(job)
 
@@ -402,6 +424,7 @@ class Runner:
     def watch(self):
         """End the jobs whose change was merged or whose pull request was closed, close the pull requests
         of rejected ones, and follow CI and conflicts on the others."""
+        self._complete_tracks()
         for job in self.store.all():
             try:
                 if job["id"] in self.running():
@@ -443,7 +466,7 @@ class Runner:
             state = github.state(url)
             if state in ENDED:
                 self._record(job["id"], stage=state, note=ENDED[state], pr_state=state, reason=None, answered=None)
-            elif job.get("stage") in ("ready", "needs-human"):
+            elif job.get("stage") in ("ready", "needs-human") and not self._superseded(job):
                 self._follow(job)
         elif job.get("commit") and self.publisher.merged(job):
             self._record(job["id"], stage="merged", note=ENDED["merged"], reason=None, answered=None)
@@ -463,7 +486,7 @@ class Runner:
         waited = (datetime.datetime.now(datetime.timezone.utc) - published).total_seconds() >= self.ci_grace_seconds
         red, base_done = job.get("base_red", []), job.get("base_done", False)
         if not base_done:
-            base = github.checks(repo, job["base_commit"])
+            base = github.checks(repo, job.get("ci_base") or job["base_commit"])
             red, state = ci.names(base), ci.overall(base)
             base_done = state != "pending" and (state is not None or waited)
         found.update(base_red=red, base_done=base_done)
@@ -507,7 +530,8 @@ class Runner:
         """Apply what `_follow` found, unless the job has been decided or taken meanwhile."""
         with self._lock:
             job = self.store.load(seen["id"])
-            if not job or job["id"] in self.slots or job.get("stage") != "ready" or job["commit"] != seen["commit"]:
+            if not job or job["id"] in self.slots or job.get("stage") != "ready" or job["commit"] != seen["commit"] \
+                    or self._superseded(job):
                 return
             before = dict(job)
             job.update(found)
@@ -515,11 +539,12 @@ class Runner:
             if report:
                 write(self.store.folder(job["id"]) / "ci-failure.md", report)
                 self._send_back(job)
+                job["holding"] = True  # nothing is built on a broken change
                 job.update(ci_fixes=job.get("ci_fixes", 0) + 1, fixing=True)
                 self._queue_again(job, f"CI fix {job['ci_fixes']} of {self.settings.max_ci_fixes}: "
                                        f"{', '.join(job['ci']['failed'])}")
             elif needs:
-                job.update(stage="needs-human", reason="ci-failing", note=needs)
+                job.update(stage="needs-human", reason="ci-failing", note=needs, holding=True)
             else:
                 job["note"] = ready_note(job)
             if job == before:
@@ -545,11 +570,12 @@ class Runner:
             repo = self.publisher.repo(job["project"])
             if not repo:
                 return
-            checks = self.publisher.github.checks(repo, job["base_commit"])
+            base = job.get("ci_base") or job["base_commit"]  # a track's earlier subtasks are not the base
+            checks = self.publisher.github.checks(repo, base)
         except Exception as error:  # looked at again before the next step, and once published
             log.warning("%s: could not read the base commit's CI: %s", job["id"], error)
             return
-        if job["base_commit"] == latest:
+        if base == latest:
             self._mark_base(job["project"], latest, checks)
         job.update(base_red=ci.names(checks), base_done=ci.overall(checks) not in (None, "pending"))
         self._save_red(job)
@@ -597,13 +623,101 @@ class Runner:
             self.store.save(job)
         log.info("%s: %s %s", job_id, job["stage"], job["note"])
 
+    # ---- tracks ----
+    def _held_by_another(self, job):
+        return bool(job.get("track")) and bool(
+            tracks.holder(self.store.all(), job["project"], job["track"], but=job["id"]))
+
+    def _superseded(self, job):
+        """Whether CI and conflicts are no longer this job's to follow: a later one is on top of it, or one
+        is being built to be."""
+        if not job.get("track"):
+            return False
+        last = tracks.last_published(self.store.all(), job["project"], job["track"])
+        return bool(last) and last["id"] != job["id"] or self._held_by_another(job)
+
+    def _below(self, job):
+        """The ready jobs whose commits this one's commit is built on."""
+        if not job.get("track"):
+            return []
+        return [other for other in tracks.published(self.store.all(), job["project"], job["track"])
+                if other["branch"] == job["branch"] and other["stage"] == "ready" and other["id"] != job["id"]
+                and other["pushed"] < job.get("pushed", 0)]
+
+    def _complete_tracks(self):
+        try:
+            found = self.store.all()
+            for project, name in {(job["project"], job["track"]) for job in found if job.get("track")}:
+                if not tracks.holder(found, project, name):
+                    with self._lock:
+                        self.source.complete(project, name)
+        except Exception as error:  # the queue is only tidied
+            log.warning("could not check off finished tracks: %s", error)
+
+    def _state_of(self, job):
+        """"open", "merged" or "closed": where a published job's change is."""
+        if job.get("stage") in ("merged", "closed"):
+            return job["stage"]
+        if job.get("pr_url"):
+            return self.publisher.github.state(job["pr_url"]) if self.publisher.github else "open"
+        return "merged" if self.publisher.merged(job) else "open"
+
+    def _place(self, job, clone, latest):
+        """Put a track's job on top of what the track has published, or on the base branch if that has been
+        merged. True if that left conflicts, and the job has been sent back to the builder to settle them."""
+        folder = self.store.folder(job["id"])
+        last = tracks.last_published(self.store.all(), job["project"], job["track"])
+        state = self._state_of(last) if last else None
+        conflicted = []
+        if job.get("commit"):  # a rework
+            if state == "open" and last["branch"] == job["branch"] and last["commit"] != job["commit"]:
+                # others were published on top since: what it did is in there, so only the fix is its change
+                (folder / "change.patch").unlink(missing_ok=True)
+                self._move_base(job, last["commit"], last["ci_base"])
+                job["commit"] = last["commit"]
+            if job.get("rebase") and latest != job["ci_base"]:
+                # the whole track goes onto the new base, not only this job's part of it
+                write(folder / "change.patch", self.publisher.diff(clone, job["ci_base"], job["commit"]))
+                job["base_commit"] = job["ci_base"]
+        elif state == "closed":
+            raise NeedsHuman("its track's pull request was closed without merging")
+        elif not job["base_commit"]:
+            if state == "open":
+                job.update(base_commit=last["commit"], ci_base=last["ci_base"], branch=last["branch"],
+                           ci_fixes=last.get("ci_fixes", 0), named_red=last.get("named_red", []))
+            else:
+                job.update(base_commit=latest, ci_base=latest,
+                           branch=self.publisher.free_branch(clone, f"factory/{job['track']}"))
+        elif state == "merged" and last["branch"] == job["branch"]:  # merged while this one was being made
+            patch, conflicted = self.publisher.rebase(clone, job["base_commit"], saved_patch(folder), latest)
+            branch = self.publisher.free_branch(clone, f"factory/{job['track']}")
+            write(folder / "change.patch", patch)
+            self._move_base(job, latest, latest)
+            job.update(branch=branch, ci_fixes=0, named_red=[])
+        sent_back = bool(conflicted) and job["next"] not in ("spec", "build")
+        if conflicted:
+            self._add_conflict_note(job, conflicted)
+        if sent_back:
+            self._send_back(job)
+        self.store.save(job)
+        return sent_back
+
+    def _move_base(self, job, base, ci_base):
+        job.update(base_commit=base, ci_base=ci_base, base_red=[], base_done=False)
+        self._save_red(job)
+
+    def _add_conflict_note(self, job, conflicted):
+        self._add_note(job["id"], "The base branch has moved on, and the change is now on the latest one. "
+                                  "Settle the conflicts marked in these files, keeping what both sides "
+                                  f"meant to do: {named(conflicted)}")
+
     # ---- the life of one job ----
     def run_job(self, job):
         log.info("%s: started at %s", job["id"], job["next"])
         try:
             self._drive(job)
             job.update(ci=None, conflict=False, fixing=False, published=now())  # CI starts over
-            outcome = {"stage": "ready", "reason": None, "note": ready_note(job)}
+            outcome = {"stage": "ready", "reason": None, "note": ready_note(job), "holding": False}
         except Over as over:
             outcome = {"stage": over.state, "reason": None, "note": ENDED[over.state], "pr_state": over.state}
         except NeedsHuman as error:
@@ -615,6 +729,15 @@ class Runner:
             outcome = {"stage": "needs-human", "reason": "failed", "note": str(error)}
         self._finish(job, outcome)
         log.info("%s: %s %s", job["id"], job["stage"], job["note"])
+        if job.get("track") and job["stage"] == "ready":
+            self._note_below(job)
+        self._complete_tracks()
+
+    def _note_below(self, job):
+        """The subtasks under this one are now followed through it."""
+        where = f"pull request #{job['pr_url'].rsplit('/', 1)[-1]}" if job.get("pr_url") else job["branch"]
+        for other in self._below(job):
+            self._record(other["id"], ci=None, conflict=False, note=f"in {where} with the rest of its track")
 
     def _finish(self, job, outcome):
         """Record how the run ended and free the slot, in one go, so that no decision falls between."""
@@ -641,6 +764,8 @@ class Runner:
             self._check_halt(job["id"])
             try:
                 return work()
+            except NeedsHuman:
+                raise  # trying again would not help
             except Exception as error:
                 self._check_halt(job["id"])  # it failed because it was stopped
                 if attempt == 2:
@@ -649,12 +774,24 @@ class Runner:
 
     def _drive(self, job):
         """Do the job's steps from job["next"] on, until it is published."""
-        folder = self.store.folder(job["id"])
         clone, latest = self._step(job, "preparing the clone", lambda: self.publisher.prepare(job["project"]))
-        job["base_commit"] = job["base_commit"] or latest
+        if job.get("track"):
+            self._step(job, "finding its place on the track", lambda: self._place(job, clone, latest))
+        else:
+            job["base_commit"] = job["base_commit"] or latest
         if job.get("rebase"):
             self._step(job, "bringing the change onto the latest base", lambda: self._rebase(job, clone, latest))
         self._read_base(job, latest)
+        while True:
+            self._rounds(job, clone)
+            if job["next"] == "approval":
+                self._approve(job, clone)
+            if self._publish(job, clone):
+                return
+
+    def _rounds(self, job, clone):
+        """Write the spec, then build and review until every reviewer passes."""
+        folder = self.store.folder(job["id"])
         with contextlib.ExitStack() as kept:  # the builder's sandbox lasts while there are rounds
             builder = None
 
@@ -683,9 +820,6 @@ class Runner:
                     self._end_round(job)
                     job["next"] = "build"
                     self._new_round(job)
-        if job["next"] == "approval":
-            self._approve(job, clone)
-        self._publish(job, clone)
 
     def _rebase(self, job, clone, latest):
         """Move the job onto the latest base, leaving any conflicts in the change for the builder."""
@@ -693,12 +827,9 @@ class Runner:
         if latest != job["base_commit"]:
             patch, conflicted = self.publisher.rebase(clone, job["base_commit"], saved_patch(folder), latest)
             if conflicted:
-                self._add_note(job["id"], "The base branch has moved on, and the change is now on the latest one. "
-                                          "Settle the conflicts marked in these files, keeping what both sides "
-                                          f"meant to do: {named(conflicted)}")
+                self._add_conflict_note(job, conflicted)
             write(folder / "change.patch", patch)
-            job.update(base_commit=latest, base_red=[], base_done=False)
-            self._save_red(job)
+            self._move_base(job, latest, latest if job.get("track") else None)
         job["rebase"] = False
         self.store.save(job)
 
@@ -836,13 +967,38 @@ class Runner:
         job["next"] = "publish"
 
     def _publish(self, job, clone):
+        """False if the job's track has moved under it, and there is more to do before it can be published."""
         self._move(job, "approval")
+        if job.get("track") and self._step(job, "publishing", lambda: self._place(
+                job, *self.publisher.prepare(job["project"])), "publishing"):
+            return False
         refuse_ci(self._change(clone, job))  # never pushed, however the job got here
         patch = saved_patch(self.store.folder(job["id"]))
-        job.update(self._step(job, "publishing", lambda: self.publisher.publish(
-            job, patch, job.get("subject") or job["title"]), "publishing"))
-        if job.get("pr_state") in ENDED:
+        done = self._step(job, "publishing", lambda: self._push(job, patch), "publishing")
+        if done.get("pr_state") in ENDED:
+            if job.get("track") and not job.get("commit"):
+                return False  # the track was merged just now, without this job: it is placed again
+            job.update(done)
             raise Over(job["pr_state"])
+        job.update(done, pushed=time.time())
+        return True
+
+    def _push(self, job, patch):
+        message = job.get("subject") or job["title"]
+        if not job.get("track"):
+            return self.publisher.publish(job, patch, message)
+        found = self.store.all()
+        before = tracks.published(found, job["project"], job["track"])
+        last = before[-1] if before else None
+        url = job.get("pr_url")
+        if not url and last and last.get("pr_url") and self._state_of(last) == "open":
+            url = last["pr_url"]  # later subtasks are added to the same pull request
+        done = [other for other in before if other["branch"] == job["branch"]]
+        if job["id"] not in [other["id"] for other in done]:
+            done.append(job)
+        job["left"] = self.source.remaining(job["project"], job["track"])
+        track = {"name": job["track"], "title": job["parent"], "done": done, "left": job["left"]}
+        return self.publisher.publish({**job, "pr_url": url}, patch, message, track)
 
     def _call(self, role, sandbox, job, **inputs):
         return calling.call(self.agents, role, sandbox, {"job": dict(job), **inputs})

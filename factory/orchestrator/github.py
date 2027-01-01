@@ -103,6 +103,14 @@ class GitHub:
             return f"screenshots were not uploaded: {error}"
         return None
 
+    def edit(self, url, body):
+        """Replace a pull request's description. Returns a warning if that did not work."""
+        try:
+            _gh("pr", "edit", url, "--body", body)
+        except GitHubError as error:
+            return f"its description was not updated: {error}"
+        return None
+
     def state(self, url):
         """"open", "merged" or "closed"."""
         return _gh("pr", "view", url, "--json", "state", "--jq", ".state").lower()

@@ -18,6 +18,7 @@ import sbx
 import settings
 import source
 import templates
+import tracks
 
 log = logging.getLogger("orchestrator")
 
@@ -121,7 +122,7 @@ def status(home):
     found = jobs.JobStore(home).all()
     for job in found:
         print(f"  {job['id']}  {job['stage']}" + (f"  ({job['note']})" if job["note"] else ""))
-    for line, _, why in source.QueueSource(home).pending(jobs.unfinished(found)):
+    for line, _, why in source.QueueSource(home).pending(jobs.unfinished(found), tracks.states(found)):
         if why:
             print(f"  not started: {line}  ({why})")
     for project, base in jobs.red_bases(home).items():

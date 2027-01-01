@@ -160,7 +160,7 @@ function show() {
   const job = state.jobs.find((j) => j.id === openId);
   if (!job) return;
   $("d-title").textContent = job.title;
-  $("d-meta").textContent = `${job.id} · ${job.project} · ${job.stage} · ${job.branch}`;
+  $("d-meta").textContent = [job.id, job.project, job.track && `track ${job.track}`, job.stage, job.branch].filter(Boolean).join(" · ");
   $("d-note").textContent = job.note;
   $("d-next").textContent = job.next_steps || "";
   $("d-next").hidden = !job.next_steps;

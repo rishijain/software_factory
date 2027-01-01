@@ -113,6 +113,20 @@ class Publisher:
             tree, *conflicted = [part.decode(errors="replace") for part in merged.split(b"\0") if part]
             return gitcmd.git(clone, "diff-tree", "-p", *sandboxes.PATCH[2:], onto, tree), conflicted
 
+    def diff(self, clone, base, commit):
+        """What a track has changed from `base` to `commit`, as a patch."""
+        with _clones:
+            return gitcmd.git(clone, "diff-tree", "-p", *sandboxes.PATCH[2:], base, commit)
+
+    def free_branch(self, clone, name):
+        """`name`, or the first of name-2, name-3, … that holds nothing yet, here or on the remote."""
+        with _clones:
+            branch, number = name, 1
+            while gitcmd.text(clone, "for-each-ref", f"refs/heads/{branch}", f"refs/remotes/origin/{branch}"):
+                number += 1
+                branch = f"{name}-{number}"
+            return branch
+
     def _tree(self, clone, base, patch):
         with tempfile.TemporaryDirectory() as scratch:  # a private index: nothing is checked out
             env = {"GIT_INDEX_FILE": os.path.join(scratch, "index")}
@@ -120,8 +134,9 @@ class Publisher:
             gitcmd.git(clone, "apply", "--cached", "--binary", "--whitespace=nowarn", stdin=patch, env=env)
             return gitcmd.text(clone, "write-tree", env=env)
 
-    def publish(self, job, patch, message):
+    def publish(self, job, patch, message, track=None):
         """Returns what to record on the job. A job published before gets a new commit on top of that one.
+        `track`, for a job of one: {"name", "title", "done": its jobs on this branch, "left": subtasks to come}.
 
         If its pull request is over already, nothing is pushed and only "pr_state" comes back.
         Safe to run again after a failure part way.
@@ -145,13 +160,16 @@ class Publisher:
                 gitcmd.git(facts["path"], "fetch", "--no-tags", str(clone), f"{branch}:{branch}")
         if not repo:
             return {"commit": commit}
-        url, warning = self._pull_request(repo, facts, job, message)
+        url, warning = self._pull_request(repo, facts, job, message, track)
         # which failing base checks the pull request's text names, so that later ones can be added
         named = {} if job.get("pr_url") else {"named_red": job.get("base_red", [])}
         return {"commit": commit, "pr_url": url, "pr_warning": warning, **named}
 
     def _commit(self, job, patch, message):
+        clone = self.home / "clones" / job["project"]
         if not patch:
+            if job.get("commit") and job["commit"] == job["base_commit"]:
+                return clone, job["commit"]  # a rework on top of its track that found nothing to change
             raise PublishError("there is no change to commit")
         clone, branch = self.home / "clones" / job["project"], f"refs/heads/{job['branch']}"
         if guards.inspect(clone, job["base_commit"], patch).ci:
@@ -177,23 +195,44 @@ class Publisher:
         gitcmd.git(clone, "update-ref", branch, commit)
         return clone, commit
 
-    def _pull_request(self, repo, facts, job, title):
-        """The url of the job's pull request, opening it if there is none, and a warning about screenshots."""
+    def _pull_request(self, repo, facts, job, title, track=None):
+        """The url of the job's pull request, opening it if there is none, and a warning about screenshots
+        or, for a track, about its description."""
         folder = self.home / "jobs" / job["id"]
         shots = sorted((folder / "screenshots").glob("*.png"))
         url = job.get("pr_url")
+        warning = None
         if url:
-            return url, self.github.comment(url, "Screenshots after the latest changes.", shots) if shots else None
-        url = self.github.find(repo, job["branch"])
+            said = f"Screenshots: {job['id']}." if track else "Screenshots after the latest changes."
+            warning = self.github.comment(url, said, shots) if shots else None
+        else:
+            url = self.github.find(repo, job["branch"])
+            if url and not track:
+                return url, None
         if url:
-            return url, None
-        decision = folder / "decision.md"
-        why = section(decision.read_text(encoding="utf-8"), "Why") if decision.is_file() else ""
-        body = (f"Factory job `{job['id']}` ({job.get('decision') or 'ready'}).\n\n"
-                f"## Request\n{job.get('feature', '')}\n\n## Review notes\n{why}\n")
+            if track:
+                warning = self.github.edit(url, self._track_body(job, track)) or warning
+            return url, warning
+        if track:
+            title, body = track["title"], self._track_body(job, track)
+        else:
+            body = (f"Factory job `{job['id']}` ({job.get('decision') or 'ready'}).\n\n"
+                    f"## Request\n{job.get('feature', '')}\n\n## Review notes\n{self._why(job)}\n")
         if job.get("base_red"):
             body += f"\n## Already failing on the base branch\n{red_list(job['base_red'])}"
         return self.github.create(repo, facts.get("base_branch", "main"), job["branch"], title, body, shots)
+
+    def _why(self, job):
+        decision = self.home / "jobs" / job["id"] / "decision.md"
+        return section(decision.read_text(encoding="utf-8"), "Why") if decision.is_file() else ""
+
+    def _track_body(self, job, track):
+        left, done = track["left"], track["done"]
+        todo = f"**In progress: {left} subtask(s) still to come. Don't merge yet.**\n\n" if left else ""
+        return (f"Factory track `{track['name']}`: {track['title']}\n\n{todo}## Subtasks done\n"
+                + "".join(f"- `{one['id']}` ({one.get('decision') or 'ready'}): {one.get('feature', '')}\n"
+                          for one in done)
+                + "".join(f"\n## Review notes: {one['id']}\n{self._why(one)}\n" for one in done))
 
     def merged(self, job):
         """For a project without GitHub: whether the job's commit is in the base branch."""

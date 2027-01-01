@@ -15,6 +15,7 @@ import fakes
 import gitcmd
 import jobs
 import source
+import tracks
 
 
 def until(condition, seconds=20):
@@ -55,7 +56,7 @@ class QueueCase(FactoryCase):
 
     def reasons(self):
         found = jobs.JobStore(self.home).all()
-        return {line: why for line, _, why in source.QueueSource(self.home).pending(jobs.unfinished(found))}
+        return {line: why for line, _, why in source.QueueSource(self.home).pending(jobs.unfinished(found), tracks.states(found))}
 
 
 class Rules(QueueCase):

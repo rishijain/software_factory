@@ -52,6 +52,9 @@ class FakeGitHub:
     def comment(self, url, body, shots):
         self.pulls[url]["comments"].append((body, [path.name for path in shots]))
 
+    def edit(self, url, body):
+        self.pulls[url]["body"] = body
+
     def state(self, url):
         return self.pulls[url]["state"]
 

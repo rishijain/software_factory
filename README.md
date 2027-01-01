@@ -163,6 +163,16 @@ machine only. It shows jobs, verdicts, reasons, next steps and queue lines not y
 | is `ready` | Request changes (pushed as a new commit), Reject (closes its pull request) |
 | is `ready` without GitHub | also Mark merged, for a squash merge |
 
+A subtask already committed to its track's branch has no Reject.
+
+### Tracks
+Subtasks indented under a parent (`- [ ] [app] Checkout`, then `  - [ ] add cart page`) make a track, written
+`→ track checkout` on the parent. They run one at a time, each on top of the last, on one branch and pull request.
+A track waits while one of its jobs needs you. CI is followed on the newest subtask, against what is red on the base
+branch. Request changes on an earlier one adds its fix on top. If you merge before they are all done, the rest go
+on from the base branch into a new pull request (`factory/checkout-2`). If you close it unmerged, or add subtasks
+after everything is done and merged, they wait: put them under a new parent.
+
 ### Publishing
 A project is on GitHub if its repo's `origin` is, or `projects.json` names it (`"github": "owner/repo"`). The
 orchestrator clones it from GitHub, branches from GitHub's base branch, pushes `factory/<id>` and opens the pull

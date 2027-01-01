@@ -14,3 +14,6 @@ factory/sandboxes/
 factory/gave-up
 factory/last-crash
 factory/unclean
+factory/limits.json
+factory/spend.json
+factory/limit-runs.jsonl

@@ -37,6 +37,8 @@ class Sandbox:
         self.name = str(path)  # what `recover` is given
         self.keep = False  # its work could not be saved: don't remove it
 
+    closed = False  # whether `close` has ended it
+
     def staged_patch(self):
         return self.git(*PATCH, self.base_commit)
 
@@ -82,6 +84,10 @@ class SbxSandbox(Sandbox):
         self.interruptions = 0  # how many times a step's time limit has stopped it
         self._running, self._closed = False, False
         self._lock = threading.Lock()  # the reviewers share a sandbox
+
+    @property
+    def closed(self):
+        return self._closed
 
     def start(self):
         """Make sure it is running with its services, which a stop ends."""

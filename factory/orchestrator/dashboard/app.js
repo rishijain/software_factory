@@ -103,6 +103,13 @@ function render() {
   $("pause").textContent = state.paused ? "Resume new work" : "Pause new work";
   $("paused").hidden = !state.paused;
   $("paused").textContent = state.paused ? "Paused: no new queue lines start. Jobs already taken carry on." : "";
+  $("limit").hidden = !state.limit && !state.limit_near;
+  const until = (seconds) => new Date(seconds * 1000).toLocaleString([], {
+    weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"});
+  $("limit").textContent = state.limit
+    ? `Waiting until ${until(state.limit.until)}: ${state.limit.why}. It carries on by itself; publishing and CI don't wait.`
+    : state.limit_near
+      ? `A usage limit is near: no new jobs start until ${until(state.limit_near)}. Jobs already taken carry on.` : "";
   $("templates").replaceChildren(...state.red_bases.map(redCard), ...state.templates.map(templateCard));
   $("templates").hidden = !state.templates.length && !state.red_bases.length;
   if (openId) show();

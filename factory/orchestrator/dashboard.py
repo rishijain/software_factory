@@ -14,6 +14,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import jobs
+import limits
+import settings
 import source
 import templates
 import tracks
@@ -68,10 +70,17 @@ def state(home, active):
     built = {name: one for name, one in templates.states(home).items()
              if name in registry and one.get("status") in ("building", "failed")}
     paused = jobs.paused(home)
+    limit, near = None, None
+    try:
+        limited = limits.Limits(home, settings.load(home))
+        found_limit, near = limited.waiting(), limited.warning()
+        limit = found_limit and {"why": found_limit[0], "until": found_limit[1]}
+    except (settings.SettingsError, OSError) as error:
+        problem = problem or str(error)
     return {"jobs": [_job(store.folder(job["id"]), job, registry, running) for job in found],
-            "waiting": [{"line": line, "why": why or _wait(built.get(project), paused, settled)}
+            "waiting": [{"line": line, "why": why or _wait(built.get(project), paused, settled, limit, near)}
                         for line, project, why in waiting],
-            "paused": paused,
+            "paused": paused, "limit": limit, "limit_near": None if limit else near,
             "red_bases": [{"project": name, "checks": one["checks"]}
                           for name, one in jobs.red_bases(home).items() if name in registry],
             "templates": [{"project": name, "status": one["status"], "note": one.get("note", "")}
@@ -79,9 +88,13 @@ def state(home, active):
             "problem": problem}
 
 
-def _wait(template, paused, settled):
+def _wait(template, paused, settled, limit, near):
     if paused:
         return "new queue lines are paused"
+    if limit:
+        return "waiting for a limit to reset"
+    if near:
+        return "a usage limit is near: starts once it resets"
     if not template:
         if not settled:
             return f"starts once the queue has been unchanged for {source.QUIET_SECONDS} seconds"

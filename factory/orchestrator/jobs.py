@@ -15,6 +15,7 @@ import ci
 import github as hub
 import guards
 import host
+import limits as limiting
 import publishing
 import source
 import templates
@@ -97,6 +98,10 @@ class Shutdown(BaseException):
     """The orchestrator is stopping. Not an Exception, so that no step's error handling swallows it."""
 
 
+class Waiting(BaseException):
+    """The job must wait for a limit to reset. Not an Exception, so that it is not taken for a failure."""
+
+
 class Slot:
     """A place for one running job."""
 
@@ -105,6 +110,7 @@ class Slot:
         self.halt = None  # "stop" or "reject", asked for its job
         self.over = None  # "merged" or "closed", if its pull request became so
         self.live = set()  # its job's sandboxes
+        self.cut_off = False  # its sandboxes were closed because a limit was reached
 
 
 def unfinished(jobs):
@@ -182,7 +188,8 @@ class JobStore:
 
 
 class Runner:
-    def __init__(self, home, settings, queue, agents, sandboxes, publisher, on_save=None, templates=None):
+    def __init__(self, home, settings, queue, agents, sandboxes, publisher, on_save=None, templates=None, limits=None):
+        self.limits = limits or limiting.Limits(home, settings)
         self.home = home
         self.settings = settings
         self.source = queue
@@ -233,7 +240,7 @@ class Runner:
         return self._claim_answered() or self._claim_line()
 
     def _claim_line(self):
-        if paused(self.home):
+        if paused(self.home) or self.limits.waiting() or self.limits.warning():
             return None
         item, template = self._next_item()
         if not item:
@@ -271,13 +278,16 @@ class Runner:
 
     def _claim_answered(self):
         """The job that has waited longest since the engineer answered it, now with a slot."""
+        limited = self.limits.waiting()
+
         def waits(job):
-            return job and job.get("stage") == "queued" and job.get("answered") and job["id"] not in self.slots
+            return job and job.get("stage") == "queued" and job.get("answered") and job["id"] not in self.slots \
+                and (not limited or job["next"] == "publish")  # publishing needs no agent
 
         for job in sorted(filter(waits, self.store.all()), key=lambda job: job["answered"]):
             template = None
             # publishing needs no sandbox, unless a track has moved under the job and it must be built again
-            if self.templates and (job["next"] != "publish" or job.get("track")):
+            if self.templates and (job["next"] != "publish" or job.get("track") and not limited):
                 try:
                     template = self.templates.ensure(job["project"])
                 except templates.Held:
@@ -324,6 +334,7 @@ class Runner:
     def recover(self, crashed):
         """Before any work is taken: make the jobs that were cut off wait for a slot again. `crashed`: nobody
         asked for that, so it counts against the steps that were under way."""
+        self.limits.settle_left_over()
         kept = set()
         for job in self.store.all():
             halt = self.store.folder(job["id"]) / "halt"
@@ -802,18 +813,29 @@ class Runner:
             outcome = {"stage": "ready", "reason": None, "note": ready_note(job), "holding": False}
         except Over as over:
             outcome = {"stage": over.state, "reason": None, "note": ENDED[over.state], "pr_state": over.state}
+        except Waiting:
+            outcome = self._waiting_outcome()
         except NeedsHuman as error:
             outcome = {"stage": "needs-human", "reason": error.reason, "note": str(error)}
         except Exception as error:  # never leave a job looking as if it were still running
             if self._stopping:
                 raise Shutdown
-            log.exception("%s: failed", job["id"])
-            outcome = {"stage": "needs-human", "reason": "failed", "note": str(error)}
+            if self.slots[job["id"]].cut_off:  # its sandbox was closed under it
+                outcome = self._waiting_outcome()
+            else:
+                log.exception("%s: failed", job["id"])
+                outcome = {"stage": "needs-human", "reason": "failed", "note": str(error)}
         self._finish(job, outcome)
         log.info("%s: %s %s", job["id"], job["stage"], job["note"])
         if job.get("track") and job["stage"] == "ready":
             self._note_below(job)
         self._complete_tracks()
+
+    def _waiting_outcome(self):
+        found = self.limits.waiting()
+        why = f"{found[0]}; carries on by itself after {limiting.clock(found[1])}" if found else "waiting for a slot"
+        return {"stage": "queued", "reason": None, "note": why,
+                "answered": datetime.datetime.now(datetime.timezone.utc).isoformat()}
 
     def _note_below(self, job):
         """The subtasks under this one are now followed through it."""
@@ -830,7 +852,7 @@ class Runner:
             elif halt == "reject":
                 outcome = {"stage": "rejected", "reason": None, "note": "rejected by you",
                            "decision": "REJECT (human)"}
-            elif halt and outcome["reason"] == "failed":
+            elif halt and (outcome["reason"] == "failed" or outcome["stage"] == "queued"):
                 outcome = {"stage": "needs-human", "reason": "stopped", "note": "stopped by you"}
             job.update(outcome)
             self.store.save(job)
@@ -841,19 +863,52 @@ class Runner:
         job.update(stage=stage, note="", **changes)
         self.store.save(job)
 
-    def _step(self, job, name, work, reason="failed"):
+    def _check_limit(self):
+        if self.limits.waiting():
+            raise Waiting
+
+    def _limit_reached(self, reached, job):
+        """Record a usage limit, and end what runs in sandboxes. A daily spending limit ends nothing: each run
+        was only given money that was there."""
+        if reached.until:
+            self.limits.hit(reached.until)
+            self._cut_off(job)
+
+    def _cut_off(self, job):
+        """A usage limit is reached: end what the other jobs have running. `job`'s own run has already ended."""
+        with self._lock:
+            for job_id, slot in self.slots.items():
+                if slot.live:
+                    slot.cut_off = True
+                    if job_id != job["id"]:  # its own are ended by the step failing
+                        for sandbox in slot.live:
+                            sandbox.close()
+
+    def _step(self, job, name, work, reason="failed", claude=False):
         """One piece of work that succeeds, or is retried once with a fresh session. A failure that the Mac
-        sleeping may have caused does not count."""
+        sleeping may have caused does not count. `claude`: it is part of running agents, which waits for limits."""
         failures = 0
         while True:
             self._check_halt(job["id"])
+            if claude:
+                self._check_limit()
             before = host.clocks()
             try:
-                return work()
+                done = work()
+                if claude and self.limits.usage_reached():  # a run went through, and found paid usage begun
+                    self._cut_off(job)
+                return done
             except NeedsHuman:
                 raise  # trying again would not help
+            except limiting.LimitReached as reached:
+                self._limit_reached(reached, job)
+                raise Waiting
+            except calling.RunCapReached as error:
+                raise NeedsHuman(f"{name}: {error}", "spending-cap")
             except Exception as error:
                 self._check_halt(job["id"])  # it failed because it was stopped
+                if claude:
+                    self._check_limit()
                 if host.slept_since(before):
                     log.warning("%s was cut off by sleep, running it again: %s", name, error)
                     continue
@@ -896,7 +951,7 @@ class Runner:
             if job["next"] == "spec":
                 sandbox = the_builder()
                 self._move(job, "spec")
-                spec = self._step(job, "spec", lambda: self._call("spec-writer", sandbox, job))["report"]
+                spec = self._step(job, "spec", lambda: self._call("spec-writer", sandbox, job), claude=True)["report"]
                 write(folder / "spec.md", spec)
                 job.update(next="build", round=1)
             while job["next"] in ("build", "review"):
@@ -941,7 +996,7 @@ class Runner:
         try:
             built = self._step(job, "build", lambda: self._call(
                 "builder", sandbox, job, spec=read_text(folder / "spec.md"),
-                reviews=saved_reviews(folder, job["round"] - 1)))
+                reviews=saved_reviews(folder, job["round"] - 1)), claude=True)
             patch, shots = sandbox.staged_patch(), sandbox.screenshots()
         except BaseException:  # `stop` too
             self._salvage(job, clone, sandbox)
@@ -1035,14 +1090,14 @@ class Runner:
                     running = {
                         pool.submit(self._step, job, f"{kind} review",
                                     lambda kind=kind, facts=dict(job): self._call(f"reviewer-{kind}", sandbox, facts,
-                                                                                  **inputs)): kind
+                                                                                  **inputs), claude=True): kind
                         for kind in wanted}
                     failed = None
                     for done in concurrent.futures.as_completed(running):  # only this thread writes
                         kind = running[done]
                         try:
                             review = done.result()
-                        except (NeedsHuman, Shutdown) as error:
+                        except (NeedsHuman, Shutdown, Waiting) as error:
                             failed = error  # let the others finish: their reviews are kept
                             continue
                         write(round_folder / f"review-{kind}.md", review_text(review))
@@ -1060,7 +1115,7 @@ class Runner:
         with self._sandbox(clone, job, saved_patch(folder)) as sandbox:
             decision = self._step(job, "approval", lambda: self._call(
                 "approver", sandbox, job, spec=read_text(folder / "spec.md"),
-                build=read_text(folder / "build.md"), reviews=saved_reviews(folder, job["round"])))
+                build=read_text(folder / "build.md"), reviews=saved_reviews(folder, job["round"])), claude=True)
         write(folder / "decision.md", decision_text(decision))
         job["decision"] = decision["decision"]
         subject = (decision["commit_message"].strip().splitlines() or [""])[0]
@@ -1128,7 +1183,7 @@ class Runner:
                 raise
             return sandbox
 
-        sandbox = self._step(job, "creating a sandbox", create)
+        sandbox = self._step(job, "creating a sandbox", create, claude=True)
         try:
             with self._lock:
                 self.slots[job["id"]].live.add(sandbox)

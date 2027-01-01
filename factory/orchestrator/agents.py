@@ -8,6 +8,7 @@ import logging
 import re
 from pathlib import Path
 
+import limits as limiting
 import sandboxes
 import sbx
 
@@ -45,6 +46,10 @@ SCHEMAS = {
 
 class AgentError(RuntimeError):
     pass
+
+
+class RunCapReached(AgentError):
+    """A run on an API key spent all that one run may. It is not tried again."""
 
 
 def _fits(value, schema):
@@ -92,6 +97,7 @@ def prompt_for(role, job):
 class RealAgents:
     def __init__(self, home, settings):
         self.home, self.settings = home, settings
+        self.limits = limiting.Limits(home, settings)
 
     def run(self, role, sandbox, inputs):
         job = inputs["job"]
@@ -106,8 +112,8 @@ class RealAgents:
             except sbx.SbxTooMuch:
                 sandbox.interrupt()  # the agent is still writing
                 raise AgentError(f"{role} wrote too much output")
-            except (sbx.SbxError, AgentError):
-                if sandbox.interruptions == interruptions:
+            except (sbx.SbxError, AgentError) as error:
+                if sandbox.interruptions == interruptions or isinstance(error, RunCapReached):
                     raise
                 log.info("%s: run again, as another step's time limit stopped the sandbox", role)
 
@@ -145,22 +151,32 @@ class RealAgents:
                    "--json-schema", json.dumps(SCHEMAS[role])]
         if session:
             command += ["--resume", session]
+        reserved = None
         if self.settings.credential == "api_key":
-            command += ["--max-budget-usd", str(self.settings.run_usd_limit)]
+            reserved = self.limits.reserve(lambda: sandbox.closed)
+            if not reserved:
+                raise sbx.SbxError("the sandbox has been closed")
+            command += ["--max-budget-usd", f"{reserved[1]:.4f}"]
         unused = [name for kind, name in CREDENTIALS.items() if kind != self.settings.credential]
         command = ["sh", "-c", 'exec "$@" < /dev/null', "sh", "env", *(x for n in unused for x in ("-u", n)),
                    *command]
+        output, failure = None, None  # no output: it was cut off, and nobody knows what it cost
         try:
-            output = sandbox.read(*command, workdir=sandbox.path, env=sandbox.declaration.env, timeout=seconds)
-        except (sbx.SbxTimeout, sbx.SbxTooMuch):
-            raise
-        except sbx.SbxError as error:
-            output = getattr(error, "output", b"")
-            self._keep(job, role, output)
-            reason = _result(output).get("result")
-            raise AgentError(f"{role}: {reason}" if reason else str(error))
+            try:
+                output = sandbox.read(*command, workdir=sandbox.path, env=sandbox.declaration.env, timeout=seconds)
+            except (sbx.SbxTimeout, sbx.SbxTooMuch):
+                raise
+            except sbx.SbxError as error:
+                output, failure = getattr(error, "output", b""), error
+        finally:
+            if reserved:
+                self.limits.settle(reserved[0], 0 if output == b"" else limiting.cost(output or b""))
         self._keep(job, role, output)
         result = _result(output)
+        self._heed(job, role, output, result, reserved)
+        if failure:
+            reason = result.get("result")
+            raise AgentError(f"{role}: {reason}" if reason else str(failure))
         structured = result.get("structured_output")
         # `subtype` alone is not enough: it can say success on an error.
         if result.get("is_error") is not False or structured is None:
@@ -168,6 +184,25 @@ class RealAgents:
         if role == "builder" and result.get("session_id"):
             sandbox.sessions[role] = result["session_id"]
         return structured
+
+    def _heed(self, job, role, output, result, reserved):
+        """Act on what a run says about limits and spending. Raises if that is why it ended."""
+        seen = limiting.worth_recording(output)
+        if seen:  # what a real limit looks like is still to be learnt from these
+            with open(self.home / "limit-runs.jsonl", "a", encoding="utf-8") as record:
+                record.write(json.dumps({"job": job["id"], "role": role, "events": seen})[:100_000] + "\n")
+        if reserved and result.get("subtype") == "error_max_budget_usd":
+            if reserved[1] < self.settings.run_usd_limit:  # it was the day's limit that cut it short
+                raise limiting.LimitReached()
+            raise RunCapReached(f"{role} reached the spending cap for one run, ${reserved[1]:.2f}")
+        said = limiting.signals(output)
+        if "warned" in said:
+            self.limits.warn(said["warned"])
+        # Paid usage beyond the plan has begun: the factory never goes on with that.
+        if "overage" in said and self.settings.credential == "subscription":
+            self.limits.hit(said["overage"])
+        if "rejected" in said:
+            raise limiting.LimitReached(said["rejected"])
 
     def _keep(self, job, role, output):
         """The run's whole stream, for the engineer to read when something went wrong."""

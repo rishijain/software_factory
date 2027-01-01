@@ -13,6 +13,7 @@ import fakes
 import github
 import host
 import jobs
+import limits
 import publishing
 import sandboxes
 import sbx
@@ -28,8 +29,10 @@ WATCH_SECONDS = 30  # how often published work is checked for a merge
 
 
 def build_runner(home, agents, sandboxes, templates=None, github=None):
-    return jobs.Runner(home, settings.load(home), source.QueueSource(home), agents, sandboxes,
-                       publishing.Publisher(home, github), templates=templates)
+    loaded = settings.load(home)
+    return jobs.Runner(home, loaded, source.QueueSource(home), agents, sandboxes,
+                       publishing.Publisher(home, github), templates=templates,
+                       limits=getattr(agents, "limits", None) or limits.Limits(home, loaded))
 
 
 def build_templates(home):
@@ -127,6 +130,12 @@ def status(home):
         print(f"  {host.gave_up(home)}")
     if jobs.paused(home):
         print("new queue lines are paused; resume them on the dashboard")
+    limited = limits.Limits(home, settings.load(home))
+    waiting, warned = limited.waiting(), limited.warning()
+    if waiting:
+        print(f"waiting until {limits.clock(waiting[1])}: {waiting[0]}")
+    elif warned:
+        print(f"no new jobs until {limits.clock(warned)}: a usage limit is near")
     found = jobs.JobStore(home).all()
     for job in found:
         print(f"  {job['id']}  {job['stage']}" + (f"  ({job['note']})" if job["note"] else ""))

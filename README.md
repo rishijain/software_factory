@@ -115,6 +115,21 @@ its final report is in `factory/jobs/<id>/rework-run.log`.
 While it runs, the dashboard also checks CI on each open PR. A failed GitHub Actions run starts a rework from the
 failed logs, at most `max_ci_fixes` times in a row (`config.json`). Other CI services only show pass or fail.
 
+## The orchestrator (being built)
+A program that takes work from `factory/queue.md` and runs each job by itself, replacing `/factory next`
+([spec](.scratch/orchestrator/spec.md), [tickets](.scratch/orchestrator-build/issues/)). So far it only runs
+with **fake agents and sandboxes**, and only for projects without GitHub.
+
+It needs Python 3.11 or later; the one that comes with macOS is older:
+```sh
+brew install python@3.12
+python3.12 factory/orchestrator start --fake   # commits a made-up file to a factory/ branch of the project
+python3.12 factory/orchestrator status
+python3.12 factory/orchestrator stop
+python3.12 -m unittest discover -s factory/orchestrator/tests
+```
+It logs to `factory/orchestrator.log`. A job that `stop` interrupts is not resumed yet.
+
 ## Toward GitHub
 Each `job.json` records `repo` and `source` (`local` now, `github` + issue number later), so intake can
 become a second adapter beside `backlog.md`: `gh issue list --repo <owner/repo> --label factory` for each

@@ -1,3 +1,9 @@
 factory/worktrees/
 factory/jobs/*/pr.lock
 factory/backlog.lock
+factory/jobs/*
+!factory/jobs/.keep
+factory/clones/
+factory/orchestrator.lock
+factory/orchestrator.log
+__pycache__/

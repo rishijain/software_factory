@@ -6,11 +6,11 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] `start` runs in the background, `stop` ends it and `status` reports it; it refuses to start on Python older than 3.11, and how to install a suitable Python is documented
-- [ ] Settings are read from `factory/config.json` with the spec's defaults
-- [ ] One queue line is marked `- [x] … → <job-id>` and `job.json`, written only by the orchestrator, records the source and walks the spec's states
-- [ ] Review and approval verdicts arrive as structured data, and the orchestrator writes `review-*.md` and `decision.md` from them
-- [ ] The queue source, job running, agent calling, sandboxes, publishing and host are separate parts
-- [ ] A test runs the whole job life with the fakes
+- [x] `start` runs in the background, `stop` ends it and `status` reports it; it refuses to start on Python older than 3.11, and how to install a suitable Python is documented
+- [x] Settings are read from `factory/config.json` with the spec's defaults
+- [x] One queue line is marked `- [x] … → <job-id>` and `job.json`, written only by the orchestrator, records the source and walks the spec's states
+- [x] Review and approval verdicts arrive as structured data, and the orchestrator writes `review-*.md` and `decision.md` from them
+- [x] The queue source, job running, agent calling, sandboxes, publishing and host are separate parts
+- [x] A test runs the whole job life with the fakes

@@ -1,4 +1,5 @@
-"""The dashboard: served by the orchestrator, to this machine only. It changes nothing.
+"""The dashboard: served by the orchestrator, to this machine only. It changes no files itself: the
+engineer's decisions are sent to job running.
 
 Job documents are written by agents, so they are only ever served as plain text, and the page puts
 everything on screen as text.
@@ -20,10 +21,12 @@ ADDRESS = "127.0.0.1"
 PAGE = Path(__file__).parent / "dashboard"
 ASSETS = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
           "/style.css": ("style.css", "text/css")}
-DOCUMENT = re.compile(r"spec\.md|build\.md|decision\.md|round-\d+/review-(security|ux|ui|code)\.md")
+DOCUMENT = re.compile(r"spec\.md|build\.md|decision\.md|rework\.md|round-\d+/review-(security|ux|ui|code)\.md")
 DOCUMENT_URL = re.compile(r"/api/jobs/(\d+-[a-z0-9-]+)/files/(.+)")
 LOG_URL = re.compile(r"/api/templates/([A-Za-z0-9_][A-Za-z0-9_.-]*)/log")
+DECISION_URL = re.compile(r"/api/jobs/(\d+-[a-z0-9-]+)/(approve|request-changes|retry|reject|stop)")
 LARGEST_DOCUMENT = 500_000
+LARGEST_REQUEST = 20_000
 WORKING = ("queued", "spec", "build", "review", "approval")
 HEADERS = {
     "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
@@ -79,23 +82,23 @@ def _job(folder, job, registry, running):
     stage, rounds = job.get("stage"), [*job.get("history", [])]
     if job.get("round", 0) > len(rounds):
         rounds.append(job.get("reviews", {}))
-    interrupted = stage in WORKING and job["id"] not in running
+    interrupted = stage in WORKING and job["id"] not in running and not job.get("answered")
     note = job.get("note", "")
     if interrupted:
         note = "Stopped partway. Resuming is not built yet (ticket 12)."
     names = ["spec.md", "build.md"] + [f"round-{n}/review-{kind}.md" for n in range(1, job.get("round", 0) + 1)
-                                       for kind in ("security", "ux", "ui", "code")] + ["decision.md"]
+                                       for kind in ("security", "ux", "ui", "code")] + ["decision.md", "rework.md"]
     return {**{key: job.get(key) for key in ("id", "project", "title", "round", "round_limit", "decision",
                                               "branch", "updated")},
             "stage": stage, "note": note, "interrupted": interrupted, "rounds": rounds,
             "files": [name for name in names if (folder / name).is_file()],
+            "actions": list(jobs.choices(job, job["id"] in running)),
             "next_steps": _next_steps(job, registry)}
 
 
 def _next_steps(job, registry):
     if job.get("stage") == "needs-human":
-        return ("Read the reason, the reviews and the decision. "
-                "Approving or sending back from here is not built yet (ticket 06).")
+        return "Read the reason, the reviews and the decision, then choose below."
     path = (registry.get(job.get("project")) or {}).get("path")
     if job.get("stage") == "ready" and path and job.get("branch"):
         return (f"The change is committed to {job['branch']}. Nothing was merged. To merge it:\n"
@@ -132,6 +135,33 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(404, "not found")
 
+    def do_POST(self):
+        # Only this page may decide. Another site's page can't send this origin, nor JSON without asking first.
+        port = self.server.server_address[1]
+        host = self.headers.get("Host")
+        if host not in (f"localhost:{port}", f"{ADDRESS}:{port}") or self.headers.get("Origin") != f"http://{host}" \
+                or self.headers.get("Content-Type") != "application/json":
+            return self._send(403, "only the dashboard's own page may do this")
+        decision = DECISION_URL.fullmatch(self.path)
+        if not decision or not self.server.decide:
+            return self._send(404, "not found")
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+            if not 0 <= length <= LARGEST_REQUEST:
+                return self._send(413, "the note is too long")
+            note = json.loads(self.rfile.read(length) or b"{}").get("note", "")
+            if not isinstance(note, str):
+                raise ValueError("the note must be text")
+        except (ValueError, AttributeError):
+            return self._send(400, "bad request")
+        try:
+            self.server.decide(decision[1], decision[2], note)
+        except jobs.Refused as why:
+            return self._send(409, str(why))
+        except OSError as error:
+            return self._send(500, f"could not save the decision: {error}")
+        self._send(200, "done")
+
     def _send(self, status, body, kind="text/plain"):
         data = body if isinstance(body, bytes) else body.encode()
         self.send_response(status)
@@ -146,9 +176,9 @@ class Handler(BaseHTTPRequestHandler):
         pass  # the page asks every two seconds
 
 
-def serve(home, port, active):
+def serve(home, port, active, decide=None):
     """Start serving in the background and return the server."""
     server = ThreadingHTTPServer((ADDRESS, port), Handler)
-    server.home, server.active = home, active
+    server.home, server.active, server.decide = home, active, decide
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server

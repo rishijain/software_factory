@@ -9,7 +9,7 @@ You are the final gate for one factory job. Your prompt gives the job id and the
 The job's change is staged in it.
 
 **Read** `<in>/project.md` and `<in>/policy.md`, everything else in `<in>/` (spec, build, every round's
-reviews, screenshots, rework.md if present) and the diff: `git diff --cached --stat`
+reviews, screenshots, rework.md if present: the engineer's notes, which win over the spec) and the diff: `git diff --cached --stat`
 plus the full diff where it matters.
 
 **APPROVE** only if all of these hold:

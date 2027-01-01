@@ -82,7 +82,7 @@ def serve(home, fake):
         build_templates(home).forget_failures()  # a start is a chance to try failed builds again
         runner = build_runner(home, fakes.FakeAgents(), fakes.FakeSandboxes()) if fake else real_runner(home)
         port = runner.settings.dashboard_port
-        dashboard.serve(home, port, partial(getattr, runner, "current"))
+        dashboard.serve(home, port, partial(getattr, runner, "current"), runner.decide)
         log.info("started%s; dashboard at %s", ", with fake agents and sandboxes" if fake else "", dashboard.url(port))
         try:
             while True:

@@ -146,8 +146,17 @@ FACTORY_REAL_SANDBOX=/path/to/rails/app python3.12 factory/orchestrator/tests/te
 ```
 
 While it runs it serves a dashboard at http://localhost:8765 (`dashboard_port` in `factory/config.json`), to this
-machine only. It shows jobs, verdicts, reasons, next steps and queue lines not yet started; it can't change anything
-yet. The old `factory/dashboard.py` uses the same port, so don't run both.
+machine only. It shows jobs, verdicts, reasons, next steps and queue lines not yet started. Open a job to decide:
+
+| The job | You can |
+| --- | --- |
+| is running | Stop, Reject |
+| waits because the approver escalated or the review rounds are used up | Approve, Request changes, Reject |
+| waits because a step or publishing failed, or you stopped it | Retry (with an optional note), Reject |
+| is `ready` | Request changes (pushed as a new commit), Reject |
+
+An answered job waits for a slot, ahead of new queue lines, and carries on from where it stopped. Your notes are in
+its `rework.md`, which the agents read. The old `factory/dashboard.py` uses the same port, so don't run both.
 
 Each agent's full output is in `factory/jobs/<id>/logs/`, and what the builder captured in `screenshots/`.
 

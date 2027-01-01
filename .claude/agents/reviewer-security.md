@@ -11,6 +11,7 @@ The job's change is staged in it.
 **Read** `<in>/project.md` and `<in>/policy.md`, `<in>/spec.md`, `<in>/build.md`, your own review from the
 previous round if any, and the diff: `git diff --cached`.
 Read surrounding code as needed.
+`<in>/rework.md`, if it exists, holds the engineer's notes. They win over the spec: doing what they ask is not scope creep.
 
 **Check** authorization (every new or changed entry point enforces the project's authorization
 mechanism, and the rule is right), authentication, input validation and mass assignment, injection

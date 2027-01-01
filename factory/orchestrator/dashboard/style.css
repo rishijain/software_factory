@@ -46,6 +46,13 @@ pre { white-space: pre-wrap; background: var(--raised); border: 1px solid var(--
 .files { display: flex; flex-wrap: wrap; gap: 6px; }
 .files button { font-size: 12px; border: 1px solid var(--line); background: var(--panel); border-radius: 999px; padding: 4px 11px; }
 .files button[aria-pressed="true"] { border-color: var(--accent); background: #fdf0bd; }
+.decision-note { display: block; font-size: 12.5px; font-weight: 600; }
+.decision-note textarea { display: block; width: 100%; margin: 4px 0 8px; font: inherit; font-weight: 400; padding: 8px;
+                          border: 1px solid var(--line); border-radius: 10px; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.actions button { border: 1px solid var(--line); background: var(--raised); border-radius: 8px; padding: 6px 14px; }
+.actions button.approve { background: var(--pass); border-color: var(--pass); color: #fff; }
+.actions button.reject, .actions button.stop, #d-error { color: var(--human); }
 #templates { display: flex; flex-wrap: wrap; gap: 10px; padding: 0 24px 14px; }
 .template { width: 320px; align-items: flex-start; }
 .template.failed { border-color: var(--human); }

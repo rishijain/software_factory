@@ -39,6 +39,11 @@ class Sandbox:
         if patch:
             gitcmd.git(self.path, "apply", "--index", "--binary", "--whitespace=nowarn", stdin=patch)
 
+    def salvage(self):
+        """The patch of everything changed so far, staged or not, even after `close`."""
+        gitcmd.git(self.path, "add", "-A")
+        return self.staged_patch()
+
     def stop(self):
         """Stop it between steps. It keeps its files, and starts again when next used."""
 
@@ -93,6 +98,11 @@ class SbxSandbox(Sandbox):
 
     def staged_patch(self):
         return self.git("diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", self.base_commit)
+
+    def salvage(self):
+        self._closed = False
+        self.git("add", "-A")
+        return self.staged_patch()
 
     def apply(self, patch):
         if patch:

@@ -9,7 +9,7 @@ You write the spec for one job of the software factory. Your prompt gives you th
 
 **Read**
 1. `<in>/project.md` (stack, test commands, conventions) and `<in>/policy.md` (git policy, scope rule).
-2. `<in>/job.json`: the `feature` field is the request.
+2. `<in>/job.json`: the `feature` field is the request. `<in>/rework.md`, if it exists, holds the engineer's notes: they win over it.
 3. The code the feature touches. Find the real entry points, models, UI templates, access rules and tests involved.
    Do not guess file names.
 

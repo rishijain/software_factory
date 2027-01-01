@@ -27,7 +27,7 @@ class FakeSandboxes:
 class FakeAgents:
     """Succeeds at everything, unless `script` gives a role a list of results to return in turn.
 
-    A scripted result that is an exception is raised.
+    A scripted result that is an exception is raised, and one that is a function is called for the result.
     """
 
     def __init__(self, script=None):
@@ -45,7 +45,9 @@ class FakeAgents:
             result = self.script[role].pop(0)
             if isinstance(result, Exception):
                 raise result
-            return result
+            if not callable(result):
+                return result
+            result()
         if role.startswith("reviewer-"):
             return _PASS
         if role == "approver":

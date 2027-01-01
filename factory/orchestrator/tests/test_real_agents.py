@@ -130,7 +130,7 @@ class RealParts(FactoryCase):
 
     def run_job(self):
         loaded = settings.load(self.home)
-        runner = cli.build_runner(self.home, cli.agents.RealAgents(self.home, loaded),
+        runner = self.runner = cli.build_runner(self.home, cli.agents.RealAgents(self.home, loaded),
                                   sandboxes.SbxSandboxes(self.home, self.sbx, "6g"), templates=Ready())
         self.created = []
         create = self.sbx.create
@@ -178,6 +178,19 @@ class RealParts(FactoryCase):
         self.assertIn("ANTHROPIC_API_KEY", command)  # unset, on the subscription
         self.assertEqual(["home-page.png"],
                          [f.name for f in (self.home / "jobs" / job["id"] / "screenshots").iterdir()])
+
+    def test_stop_saves_the_builders_unstaged_work(self):
+        def build_then_be_stopped():
+            repo = self.sbx.root / self.sbx.calls[-1]["box"] / "repo"
+            (repo / "half.txt").write_text("half done\n")
+            self.runner.decide("001-add-a-thing", "stop")
+            raise sbx.SbxError("killed")
+
+        self.sbx.scripts["builder"] = [build_then_be_stopped]
+        job = self.run_job()
+        self.assertEqual("stopped", job["reason"], job["note"])
+        self.assertIn("half.txt", (self.home / "jobs" / job["id"] / "change.patch").read_text())
+        self.assertEqual({}, self.sbx.boxes)
 
     def test_escalation(self):
         self.sbx.scripts["approver"] = [ESCALATE]

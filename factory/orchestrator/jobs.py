@@ -6,11 +6,36 @@ import json
 import logging
 import os
 import re
+import threading
+import time
 
 import agents as calling
 import templates
 
 log = logging.getLogger("orchestrator")
+
+FINAL = ("merged", "closed", "rejected")
+# What the engineer may do with a job in needs-human, by why it is there.
+CHOICES = {
+    **dict.fromkeys(("escalated", "rounds", "ci-failing", "not-this-change", "agent-files"),
+                    ("approve", "request-changes", "reject")),
+    **dict.fromkeys(("failed", "publishing", "spending-cap", "stopped"), ("retry", "reject")),
+    "ci-config": ("request-changes", "reject"),
+}
+LONGEST_NOTE = 2000
+
+
+def choices(job, running):
+    """What the engineer may do with a job now. `running`: a slot is working on it."""
+    if job.get("stage") in FINAL:
+        return ()
+    if running:
+        return ("stop", "reject")
+    if job.get("stage") == "needs-human":
+        return CHOICES.get(job.get("reason"), ("reject",))
+    if job.get("stage") == "ready":
+        return ("request-changes", "reject")
+    return ("reject",)
 
 
 def now():
@@ -26,7 +51,13 @@ def write(path, data):
 
 
 class NeedsHuman(Exception):
-    pass
+    def __init__(self, note, reason="failed"):
+        super().__init__(note)
+        self.reason = reason
+
+
+class Refused(ValueError):
+    """A decision that can't be taken, with why, for the engineer."""
 
 
 class JobStore:
@@ -38,13 +69,16 @@ class JobStore:
         return self.root / job_id
 
     def all(self):
-        found = []
-        for path in sorted(self.root.glob("*/job.json")):
-            with contextlib.suppress(ValueError, OSError):
-                job = json.loads(path.read_text(encoding="utf-8"))
-                job.setdefault("note", "")
-                found.append(job)
-        return found
+        return [job for path in sorted(self.root.glob("*/job.json")) if (job := self.load(path.parent.name))]
+
+    def load(self, job_id):
+        """The job, or None if there is no readable one."""
+        try:
+            job = json.loads((self.folder(job_id) / "job.json").read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            return None
+        job.setdefault("note", "")
+        return job
 
     def claim_id(self, title):
         """The next number, across all projects, with a short name from the title."""
@@ -72,28 +106,66 @@ class Runner:
         self.templates = templates  # none with fake sandboxes
         self.store = JobStore(home, on_save)
         self.current = None  # the id of the job being run now
+        self._halt = None  # "stop" or "reject", asked for the current job
+        self._live = set()  # the current job's sandboxes
+        self._lock = threading.RLock()  # decisions arrive on the dashboard's threads
 
     # ---- taking work ----
     def run_next(self):
-        """Turn one queued item into a job and drive it until it stops. False if there is none."""
+        """Drive one job until it stops: one that waits for a slot again, else the next queue line.
+
+        False if there is neither.
+        """
+        job = self._claim_answered()
+        if job:
+            self.run_job(job)
+            return True
         item, template = self._next_item()
         if not item:
             return False
-        job_id = self.current = self.store.claim_id(item.text)
+        job_id = self.store.claim_id(item.text)
         job = {"id": job_id, "project": item.project, "title": item.text, "feature": item.text,
                "source": {"type": item.origin}, "branch": f"factory/{job_id}", "base_commit": None,
-               "stage": "queued", "round": 0, "round_limit": self.settings.max_rounds,
+               "stage": "queued", "next": "spec", "round": 0, "round_limit": self.settings.max_rounds,
                "reviews": dict.fromkeys(calling.REVIEWERS, "pending"), "history": [], "decision": None,
-               "note": "", "created": now()}
+               "reason": None, "note": "", "created": now()}
         if template:
             job["template"] = template
-        self.store.save(job)
+        with self._lock:
+            self.current, self._halt = job_id, None
+            self.store.save(job)
         if not self.source.taken(item, job_id):  # the line changed under us: no job after all
-            (self.store.folder(job_id) / "job.json").unlink()
-            self.store.folder(job_id).rmdir()
+            with self._lock:
+                (self.store.folder(job_id) / "job.json").unlink()
+                self.store.folder(job_id).rmdir()
+                self.current = None
             return True
         self.run_job(job)
         return True
+
+    def _claim_answered(self):
+        """The job that has waited longest since the engineer answered it, now the current one."""
+        def waits(job):
+            return job and job.get("stage") == "queued" and job.get("answered")
+
+        for job in sorted(filter(waits, self.store.all()), key=lambda job: job["answered"]):
+            template = None
+            if self.templates and job["next"] != "publish":  # publishing needs no sandbox
+                try:
+                    template = self.templates.ensure(job["project"])
+                except templates.Held:
+                    continue
+            with self._lock:
+                job = self.store.load(job["id"])  # it may have been rejected meanwhile
+                if not waits(job):
+                    continue
+                self.current, self._halt = job["id"], None
+                job["answered"] = None
+                if template:
+                    job["template"] = template
+                self.store.save(job)
+            return job
+        return None
 
     def _next_item(self):
         """The first queued item whose project is not held, and the template to run it on."""
@@ -108,60 +180,176 @@ class Runner:
                     held.add(item.project)
         return None, None
 
+    # ---- the engineer's decisions ----
+    def decide(self, job_id, action, note=""):
+        """Apply one decision from the engineer, or raise Refused."""
+        note = " ".join(str(note).split())
+        with self._lock:
+            job = self.store.load(job_id) if re.fullmatch(r"\d+-[a-z0-9-]+", job_id) else None
+            if not job:
+                raise Refused("there is no such job")
+            running = self.current == job_id
+            if action not in choices(job, running):
+                raise Refused(f"{action!r} is not possible for this job now")
+            if len(note) > LONGEST_NOTE:
+                raise Refused(f"keep the note to {LONGEST_NOTE} characters")
+            if action == "request-changes" and not note:
+                raise Refused("write what should change")
+            log.info("%s: the engineer chose %s", job_id, action)
+            if running:  # the thread running it writes the outcome
+                halting = self._halt
+                self._halt = "reject" if "reject" in (action, halting) else "stop"
+                if not halting:
+                    threading.Thread(target=self._halting, args=(job_id,), daemon=True).start()
+                return
+            if action == "reject":
+                job.update(stage="rejected", decision="REJECT (human)", note="rejected by you", answered=None)
+            else:
+                if note and action in ("retry", "request-changes"):
+                    self._add_note(job_id, note)
+                if action == "approve":
+                    job.update(next="publish", decision="APPROVE (human)")
+                elif action == "request-changes":
+                    self._end_round(job)
+                    job.update(next="build", round_limit=job["round"] + self.settings.max_rounds,
+                               decision=None, subject=None)
+                    self._new_round(job)
+                job.update(stage="queued", reason=None, note=f"waiting for a slot ({action.replace('-', ' ')})",
+                           answered=datetime.datetime.now(datetime.timezone.utc).isoformat())
+            self.store.save(job)
+
+    def _add_note(self, job_id, note):
+        path = self.store.folder(job_id) / "rework.md"
+        before = path.read_text(encoding="utf-8") if path.is_file() else ""
+        write(path, f"{before}## {now()}\n\n{note}\n\n")
+
+    def _halting(self, job_id):
+        """Stop the job's sandboxes until it has ended. Again and again, as a call that was just
+        being made can start a stopped sandbox."""
+        while True:
+            with self._lock:
+                if self.current != job_id or not self._halt:
+                    return
+                for sandbox in self._live:
+                    sandbox.close()
+            time.sleep(2)
+
+    def _check_halt(self):
+        if self._halt:
+            raise NeedsHuman("stopped by you", "stopped")
+
     # ---- the life of one job ----
     def run_job(self, job):
-        log.info("%s: started", job["id"])
+        log.info("%s: started at %s", job["id"], job["next"])
         try:
             self._drive(job)
-        except NeedsHuman as reason:
-            self._move(job, "needs-human", note=str(reason))
+            outcome = {"stage": "ready", "reason": None,
+                       "note": f"committed to {job['branch']}; push or merge it yourself"}
+        except NeedsHuman as error:
+            outcome = {"stage": "needs-human", "reason": error.reason, "note": str(error)}
         except Exception as error:  # never leave a job looking as if it were still running
             log.exception("%s: failed", job["id"])
-            self._move(job, "needs-human", note=str(error))
+            outcome = {"stage": "needs-human", "reason": "failed", "note": str(error)}
+        self._finish(job, outcome)
         log.info("%s: %s %s", job["id"], job["stage"], job["note"])
 
+    def _finish(self, job, outcome):
+        """Record how the run ended and free the slot, in one go, so that no decision falls between."""
+        with self._lock:
+            if self._halt == "reject":
+                outcome = {"stage": "rejected", "reason": None, "note": "rejected by you",
+                           "decision": "REJECT (human)"}
+            elif self._halt and outcome["reason"] == "failed":
+                outcome = {"stage": "needs-human", "reason": "stopped", "note": "stopped by you"}
+            job.update(outcome)
+            self.store.save(job)
+            self.current = self._halt = None
+
     def _move(self, job, stage, **changes):
-        job.update(stage=stage, **changes)
+        job.update(stage=stage, note="", **changes)
         self.store.save(job)
 
-    def _step(self, name, work):
+    def _step(self, name, work, reason="failed"):
         """One piece of work that succeeds, or is retried once with a fresh session."""
-        try:
-            return work()
-        except Exception as first:
-            log.warning("%s failed, retrying: %s", name, first)
-        try:
-            return work()
-        except Exception as error:
-            raise NeedsHuman(f"{name} failed twice: {error}")
+        for attempt in (1, 2):
+            self._check_halt()
+            try:
+                return work()
+            except Exception as error:
+                self._check_halt()  # it failed because it was stopped
+                if attempt == 2:
+                    raise NeedsHuman(f"{name} failed twice: {error}", reason)
+                log.warning("%s failed, retrying: %s", name, error)
 
     def _drive(self, job):
+        """Do the job's steps from job["next"] on, until it is published."""
         folder = self.store.folder(job["id"])
-        clone, job["base_commit"] = self._step("preparing the clone",
-                                               lambda: self.publisher.prepare(job["project"]))
-        with self._sandbox(clone, job) as builder:
-            self._move(job, "spec")
-            spec = self._step("spec", lambda: self._call("spec-writer", builder, job))["report"]
-            write(folder / "spec.md", spec)
-            built, reviews = "", {}
-            while True:
-                self._move(job, "build", round=job["round"] + 1,
-                           reviews=dict.fromkeys(calling.REVIEWERS, "pending"))
-                report = self._step("build", lambda: self._call(
-                    "builder", builder, job, spec=spec, reviews=reviews))["report"]
-                built += f"## Round {job['round']}\n\n{report}\n"
-                write(folder / "build.md", built)
-                patch = builder.staged_patch()
-                write(folder / "change.patch", patch)  # work is saved out of the sandbox
-                self._save_screenshots(folder, builder.screenshots())
-                builder.stop()  # one running sandbox per job
-                reviews = self._review(job, clone, patch, spec=spec, build=built)
+        clone, latest = self._step("preparing the clone", lambda: self.publisher.prepare(job["project"]))
+        job["base_commit"] = job["base_commit"] or latest
+        with contextlib.ExitStack() as kept:  # the builder's sandbox lasts while there are rounds
+            builder = None
+
+            def the_builder():
+                nonlocal builder
+                if not builder:
+                    builder = kept.enter_context(self._sandbox(clone, job, saved_patch(folder)))
+                return builder
+
+            if job["next"] == "spec":
+                sandbox = the_builder()
+                self._move(job, "spec")
+                spec = self._step("spec", lambda: self._call("spec-writer", sandbox, job))["report"]
+                write(folder / "spec.md", spec)
+                job.update(next="build", round=1)
+            while job["next"] in ("build", "review"):
+                if job["next"] == "build":
+                    self._build(job, the_builder())
+                    builder.stop()  # one running sandbox per job
+                self._review(job, clone)
                 if all(verdict == "PASS" for verdict in job["reviews"].values()):
-                    break
-                if job["round"] >= job["round_limit"]:
-                    raise NeedsHuman("review rounds used up")
-                job["history"].append(dict(job["reviews"]))
-        self._approve(job, clone, patch, spec=spec, build=built, reviews=reviews)
+                    job["next"] = "approval"
+                elif job["round"] >= job["round_limit"]:
+                    raise NeedsHuman("review rounds used up", "rounds")
+                else:
+                    self._end_round(job)
+                    job["next"] = "build"
+                    self._new_round(job)
+        if job["next"] == "approval":
+            self._approve(job, clone)
+        self._publish(job)
+
+    def _end_round(self, job):
+        if len(job["history"]) < job["round"]:
+            job["history"].append(dict(job["reviews"]))
+
+    def _new_round(self, job):
+        job.update(round=job["round"] + 1, reviews=dict.fromkeys(calling.REVIEWERS, "pending"))
+
+    def _build(self, job, sandbox):
+        folder = self.store.folder(job["id"])
+        self._move(job, "build")
+        try:
+            report = self._step("build", lambda: self._call(
+                "builder", sandbox, job, spec=read_text(folder / "spec.md"),
+                reviews=saved_reviews(folder, job["round"] - 1)))["report"]
+            write(folder / "change.patch", sandbox.staged_patch())  # work is saved out of the sandbox
+            self._save_screenshots(folder, sandbox.screenshots())
+        except Exception:
+            self._salvage(job, sandbox)
+            raise
+        write(folder / "build.md", read_text(folder / "build.md") + f"## Round {job['round']}\n\n{report}\n")
+        job["next"] = "review"
+
+    def _salvage(self, job, sandbox):
+        """Save what a builder that did not finish has done so far, as far as that can still be done."""
+        folder = self.store.folder(job["id"])
+        with self._lock:
+            self._live.discard(sandbox)  # no longer to be stopped
+        try:
+            write(folder / "change.patch", sandbox.salvage())
+            self._save_screenshots(folder, sandbox.screenshots())
+        except Exception as error:
+            log.warning("%s: could not save the unfinished work: %s", job["id"], error)
 
     def _save_screenshots(self, folder, found):
         """Make the job's screenshots what the builder's are now."""
@@ -172,19 +360,23 @@ class Runner:
         for name, data in found.items():
             write(shots / name, data)
 
-    def _review(self, job, clone, patch, **inputs):
-        """The four reviewers in parallel, sharing one fresh sandbox."""
+    def _review(self, job, clone):
+        """The reviewers still to report this round, in parallel, sharing one fresh sandbox."""
         self._move(job, "review")
-        round_folder = self.store.folder(job["id"]) / f"round-{job['round']}"
-        reviews = {}
-        with self._sandbox(clone, job, patch) as sandbox:
-            with concurrent.futures.ThreadPoolExecutor(len(calling.REVIEWERS)) as pool:
+        folder = self.store.folder(job["id"])
+        round_folder = folder / f"round-{job['round']}"
+        wanted = [kind for kind in calling.REVIEWERS if job["reviews"][kind] == "pending"]
+        if not wanted:
+            return
+        inputs = {"spec": read_text(folder / "spec.md"), "build": read_text(folder / "build.md")}
+        with self._sandbox(clone, job, saved_patch(folder)) as sandbox:
+            with concurrent.futures.ThreadPoolExecutor(len(wanted)) as pool:
                 try:
                     running = {
                         pool.submit(self._step, f"{kind} review",
                                     lambda kind=kind, facts=dict(job): self._call(f"reviewer-{kind}", sandbox, facts,
                                                                                   **inputs)): kind
-                        for kind in calling.REVIEWERS}
+                        for kind in wanted}
                     failed = None
                     for done in concurrent.futures.as_completed(running):  # only this thread writes
                         kind = running[done]
@@ -193,8 +385,7 @@ class Runner:
                         except NeedsHuman as error:
                             failed = error  # let the others finish: their reviews are kept
                             continue
-                        reviews[kind] = review_text(review)
-                        write(round_folder / f"review-{kind}.md", reviews[kind])
+                        write(round_folder / f"review-{kind}.md", review_text(review))
                         job["reviews"][kind] = review["verdict"]
                         self.store.save(job)
                 except BaseException:  # `stop`: end the agents, or the pool would wait for them
@@ -202,19 +393,26 @@ class Runner:
                     raise
         if failed:
             raise failed
-        return reviews
 
-    def _approve(self, job, clone, patch, **inputs):
+    def _approve(self, job, clone):
+        folder = self.store.folder(job["id"])
         self._move(job, "approval")
-        with self._sandbox(clone, job, patch) as sandbox:
-            decision = self._step("approval", lambda: self._call("approver", sandbox, job, **inputs))
-        write(self.store.folder(job["id"]) / "decision.md", decision_text(decision))
+        with self._sandbox(clone, job, saved_patch(folder)) as sandbox:
+            decision = self._step("approval", lambda: self._call(
+                "approver", sandbox, job, spec=read_text(folder / "spec.md"),
+                build=read_text(folder / "build.md"), reviews=saved_reviews(folder, job["round"])))
+        write(folder / "decision.md", decision_text(decision))
         job["decision"] = decision["decision"]
+        job["subject"] = (decision["commit_message"].strip().splitlines() or [None])[0]
         if decision["decision"] == "ESCALATE":
-            raise NeedsHuman(decision["for_human"] or "the approver escalated")
-        subject = (decision["commit_message"].strip().splitlines() or [job["title"]])[0]
-        self._step("publishing", lambda: self.publisher.publish(job, patch, subject))
-        self._move(job, "ready", note=f"committed to {job['branch']}; push or merge it yourself")
+            raise NeedsHuman(decision["for_human"] or "the approver escalated", "escalated")
+        job["next"] = "publish"
+
+    def _publish(self, job):
+        self._move(job, "approval")
+        patch = saved_patch(self.store.folder(job["id"]))
+        job["commit"] = self._step("publishing", lambda: self.publisher.publish(
+            job, patch, job.get("subject") or job["title"]), "publishing")
 
     def _call(self, role, sandbox, job, **inputs):
         return calling.call(self.agents, role, sandbox, {"job": dict(job), **inputs})
@@ -233,9 +431,28 @@ class Runner:
 
         sandbox = self._step("creating a sandbox", create)
         try:
+            with self._lock:
+                self._live.add(sandbox)
+            self._check_halt()
             yield sandbox
         finally:
+            with self._lock:
+                self._live.discard(sandbox)
             sandbox.remove()
+
+
+def read_text(path):
+    return path.read_text(encoding="utf-8") if path.is_file() else ""
+
+
+def saved_patch(folder):
+    path = folder / "change.patch"
+    return path.read_bytes() if path.is_file() else None
+
+
+def saved_reviews(folder, round_number):
+    return {kind: path.read_text(encoding="utf-8") for kind in calling.REVIEWERS
+            if (path := folder / f"round-{round_number}" / f"review-{kind}.md").is_file()}
 
 
 def review_text(review):

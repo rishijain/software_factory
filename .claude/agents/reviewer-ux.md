@@ -10,6 +10,7 @@ The job's change is staged in it.
 
 **Read** `<in>/project.md` and `<in>/policy.md`, `<in>/spec.md` (see "UI surface"), `<in>/build.md`, your own
 review from the previous round if any, and the diff: `git diff --cached`.
+`<in>/rework.md`, if it exists, holds the engineer's notes. They win over the spec: doing what they ask is not scope creep.
 
 If the spec's UI surface is `none` and the diff touches no templates, JS or user-facing text, return
 `PASS` with one `verified` line saying there is no UX surface.

@@ -226,10 +226,10 @@ class Dashboard(FactoryCase):
                      "/api/jobs/../files/spec.md", "/projects.json", "/../cli.py"):
             self.assertEqual(404, self.get(path)[0], path)
 
-    def test_only_this_machine_and_only_reading(self):
+    def test_only_this_machine_and_its_own_page(self):
         self.assertEqual(200, self.get("/", host=f"localhost:{self.port}")[0])
         self.assertEqual(403, self.get("/api/state", host=f"attacker.example:{self.port}")[0])
-        self.assertEqual(501, self.get("/api/state", method="POST")[0])
+        self.assertEqual(403, self.get("/api/jobs/001-a/reject", method="POST")[0])
         self.assertEqual("127.0.0.1", dashboard.ADDRESS)
 
 

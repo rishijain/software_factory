@@ -27,6 +27,7 @@ class LocalPublisher:
         return clone, gitcmd.text(clone, "rev-parse", f"origin/{facts.get('base_branch', 'main')}^{{commit}}")
 
     def publish(self, job, patch, message):
+        """Returns the commit. A job published before gets a new commit on top of that one."""
         facts = source.projects(self.home)[job["project"]]
         if gitcmd.github_origin(facts["path"]):
             raise PublishError("publishing to GitHub is not built yet (ticket 09)")
@@ -38,7 +39,9 @@ class LocalPublisher:
             gitcmd.git(clone, "read-tree", job["base_commit"], env=env)
             gitcmd.git(clone, "apply", "--cached", "--binary", "--whitespace=nowarn", stdin=patch, env=env)
             tree = gitcmd.text(clone, "write-tree", env=env)
-        commit = gitcmd.text(clone, "commit-tree", tree, "-p", job["base_commit"], "-m", message)
+        commit = gitcmd.text(clone, "commit-tree", tree, "-p", job.get("commit") or job["base_commit"],
+                              "-m", message)
         gitcmd.git(clone, "update-ref", branch, commit)
         # Never forced: an existing branch of the engineer's is left as it is, and publishing fails.
         gitcmd.git(facts["path"], "fetch", "--no-tags", str(clone), f"{branch}:{branch}")
+        return commit

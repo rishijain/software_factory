@@ -56,6 +56,7 @@ async function showLog(project) {
   const fresh = openLog !== project;
   openId = openFile = null;
   openLog = project;
+  if (fresh) clearDecision();
   $("d-title").textContent = `${project}: template build log`;
   for (const id of ["d-meta", "d-note"]) $(id).textContent = "";
   $("d-next").hidden = true;
@@ -94,9 +95,47 @@ function open(id) {
   openLog = null;
   openId = id;
   openFile = null;
+  clearDecision();
   history.replaceState(null, "", "#" + id);
   show();
   if (!$("details").open) $("details").showModal();
+}
+
+const ACTIONS = {approve: "Approve", "request-changes": "Request changes", retry: "Retry", stop: "Stop",
+  reject: "Reject"};
+
+function actions(job) {
+  const takesNote = job.actions.includes("retry") || job.actions.includes("request-changes");
+  $("d-note-label").hidden = !takesNote;
+  $("d-note-label").firstChild.textContent =
+    job.actions.includes("retry") ? "Note for the agent (optional)" : "What should change";
+  $("d-actions").replaceChildren(...job.actions.map((action) => {
+    const button = el("button", action, ACTIONS[action]);
+    button.type = "button";
+    button.addEventListener("click", () => decide(job, action));
+    return button;
+  }));
+}
+
+async function decide(job, action) {
+  if (action === "reject" && !confirm(`Reject "${job.title}"? This can't be undone.`)) return;
+  const note = ["retry", "request-changes"].includes(action) ? $("d-input").value : "";
+  const response = await fetch(`/api/jobs/${job.id}/${action}`, {
+    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({note}),
+  }).catch(() => null);
+  if (openId !== job.id) return;
+  if (response && response.ok) {
+    $("d-input").value = "";
+    $("d-error").textContent = action === "stop" || action === "reject" ? "Asked. It can take a moment." : "";
+  } else {
+    $("d-error").textContent = response ? await response.text() : "The orchestrator isn't answering.";
+  }
+}
+
+function clearDecision() {
+  $("d-input").value = $("d-error").textContent = "";
+  $("d-note-label").hidden = true;
+  $("d-actions").replaceChildren();
 }
 
 function show() {
@@ -107,6 +146,7 @@ function show() {
   $("d-note").textContent = job.note;
   $("d-next").textContent = job.next_steps || "";
   $("d-next").hidden = !job.next_steps;
+  actions(job);
   if (!job.files.includes(openFile)) openFile = job.files.includes("decision.md") ? "decision.md" : job.files.at(-1) || null;
   $("d-files").replaceChildren(...job.files.map((name) => {
     const button = el("button", "", name.replace(/\.md$/, ""));

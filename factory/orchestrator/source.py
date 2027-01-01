@@ -209,6 +209,10 @@ class QueueSource:
             return True
         return False
 
+    def mentions(self, job_id):
+        """Whether a line has been marked as this job."""
+        return any(line.rstrip().endswith(f"→ {job_id}") or f"→ {job_id} " in line for line in self._lines())
+
     def marks(self):
         """The track names the queue mentions."""
         return {block.track for block in blocks(self._lines()) if block.track}

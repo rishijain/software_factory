@@ -204,7 +204,13 @@ Whatever comes out of a sandbox is checked in code (`factory/orchestrator/guards
 
 Each agent's full output is in `factory/jobs/<id>/logs/`, and what the builder captured in `screenshots/`.
 
-It logs to `factory/orchestrator.log`. A job that `stop` interrupts is not resumed yet.
+It logs to `factory/orchestrator.log`.
+
+### Restarts
+Running jobs carry on after `stop`, a crash or a reboot (the orchestrator does not start at login). Only the step
+that was cut off is done again; finished reviews are kept, and a half-finished build is saved and handed to a new
+sandbox. The orchestrator restarts itself after a crash. After 3 crashes in 10 minutes it stays off, and `status`
+says why. A step that crashes have cut off twice waits for you (Retry or Reject); `stop` and sleep don't count.
 
 ## Toward GitHub
 Each `job.json` records `repo` and `source` (`local` now, `github` + issue number later), so intake can

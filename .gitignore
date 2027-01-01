@@ -10,3 +10,7 @@ factory/orchestrator.log
 factory/paused
 __pycache__/
 factory/bases.json
+factory/sandboxes/
+factory/gave-up
+factory/last-crash
+factory/unclean

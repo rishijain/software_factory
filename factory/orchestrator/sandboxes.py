@@ -1,6 +1,8 @@
 """Sandboxes: where agents work.
 
-A sandbox provider has `create(clone, job) -> Sandbox`, a private checkout at the job's base commit.
+A sandbox provider has `create(clone, job) -> Sandbox`, a private checkout at the job's base commit. For what an
+orchestrator that crashed left behind it has `recover(clone, job, name) -> Sandbox or None`, and `sweep(keep)`,
+which removes the rest.
 """
 import contextlib
 import io
@@ -8,6 +10,7 @@ import logging
 import secrets
 import tarfile
 import threading
+import types
 from pathlib import Path
 
 import declarations
@@ -31,6 +34,8 @@ class Sandbox:
     def __init__(self, path, base_commit):
         self.path = Path(path)
         self.base_commit = base_commit
+        self.name = str(path)  # what `recover` is given
+        self.keep = False  # its work could not be saved: don't remove it
 
     def staged_patch(self):
         return self.git(*PATCH, self.base_commit)
@@ -69,9 +74,10 @@ class Sandbox:
 class SbxSandbox(Sandbox):
     """A Docker Sandbox holding a clone of the orchestrator's clone, at the same path as on the Mac."""
 
-    def __init__(self, commands, name, clone, base_commit, declaration):
+    def __init__(self, commands, name, clone, base_commit, declaration, record=None):
         super().__init__(clone, base_commit)
         self.commands, self.name, self.declaration = commands, name, declaration
+        self.record = record  # the file saying it may exist
         self.sessions = {}  # role -> the Claude session to resume
         self.interruptions = 0  # how many times a step's time limit has stopped it
         self._running, self._closed = False, False
@@ -149,16 +155,22 @@ class SbxSandbox(Sandbox):
             self.commands.remove(self.name)
         except sandbox_cli.SbxError as error:
             log.warning("could not remove %s: %s", self.name, error)
+        else:
+            if self.record:
+                self.record.unlink(missing_ok=True)
 
 
 class SbxSandboxes:
     def __init__(self, home, commands, memory):
         self.home, self.commands, self.memory = home, commands, memory
+        self.records = home / "sandboxes"  # a file for each that may exist, written before it is made
 
     def create(self, clone, job):
         declaration = declarations.load(self.home, job["project"])
         name = f"factory-job-{job['id'].split('-')[0]}-{secrets.token_hex(4)}"
-        sandbox = SbxSandbox(self.commands, name, clone, job["base_commit"], declaration)
+        self.records.mkdir(exist_ok=True)
+        (self.records / name).touch()
+        sandbox = SbxSandbox(self.commands, name, clone, job["base_commit"], declaration, self.records / name)
         try:
             self.commands.create(name, job["template"], self.memory, clone=str(clone))
             self.commands.allow(name, [*declaration.job_hosts, f"{CLAUDE_HOST}:443"])
@@ -169,3 +181,26 @@ class SbxSandboxes:
             sandbox.remove()
             raise
         return sandbox
+
+    def recover(self, clone, job, name):
+        """A sandbox left from before, to save its work from. Its services are not needed for that."""
+        if not (self.records / name).is_file():
+            return None
+        nothing = types.SimpleNamespace(services=(), env={}, job_hosts=())
+        return SbxSandbox(self.commands, name, clone, job["base_commit"], nothing, self.records / name)
+
+    def sweep(self, keep=()):
+        """Remove the sandboxes this factory made and did not get to remove."""
+        records = [path for path in self.records.glob("factory-job-*") if path.name not in keep]
+        if not records:
+            return
+        try:
+            existing = set(self.commands.names())
+        except sandbox_cli.SbxError as error:
+            log.warning("could not look for leftover sandboxes: %s", error)
+            return
+        for record in records:
+            if record.name in existing:
+                SbxSandbox(self.commands, record.name, self.home, None, None, record).remove()
+            else:
+                record.unlink(missing_ok=True)

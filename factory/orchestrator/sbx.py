@@ -128,6 +128,10 @@ class Sbx:
     def stop(self, name):
         self.run("stop", name)
 
+    def names(self):
+        """The names of the sandboxes there are."""
+        return self.run("ls", "-q").split()
+
     def templates(self):
         """The saved templates, as name:tag."""
         listed = self.run("template", "ls", "--json")

@@ -98,7 +98,7 @@ def _job(folder, job, registry, running):
     interrupted = stage in WORKING and job["id"] not in running and not job.get("answered")
     note = job.get("note", "")
     if interrupted:
-        note = "Stopped partway. Resuming is not built yet (ticket 12)."
+        note = "Stopped partway. It carries on when the orchestrator runs again."
     names = ["spec.md", "build.md"] + [f"round-{n}/review-{kind}.md" for n in range(1, job.get("round", 0) + 1)
                                        for kind in ("security", "ux", "ui", "code")] \
         + ["decision.md", "rework.md", "base-red.md", "ci-failure.md"]

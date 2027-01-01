@@ -2,6 +2,7 @@
 import concurrent.futures
 import contextlib
 import datetime
+import hashlib
 import json
 import logging
 import os
@@ -13,6 +14,7 @@ import agents as calling
 import ci
 import github as hub
 import guards
+import host
 import publishing
 import source
 import templates
@@ -302,20 +304,95 @@ class Runner:
             with self._lock:
                 self.slots.pop(job["id"], None)
 
-    def shut_down(self, seconds=25):
-        """End the running jobs' agents and wait for their sandboxes to be removed. The jobs stay where
-        they were."""
+    def shut_down(self, seconds=90):
+        """End the running jobs' agents, save half-finished work and wait for their sandboxes to be removed. The
+        jobs stay where they were."""
         self._stopping = True
         end = time.monotonic() + seconds
         while self.running() and time.monotonic() < end:
+            # Under the lock, so that none is closed after a job has taken it back to save its work.
             with self._lock:
                 live = [sandbox for slot in self.slots.values() for sandbox in slot.live]
-            closing = [threading.Thread(target=sandbox.close, daemon=True) for sandbox in live]
-            for thread in closing:
-                thread.start()
-            for thread in closing:
-                thread.join(max(0, end - time.monotonic()))
+                closing = [threading.Thread(target=sandbox.close, daemon=True) for sandbox in live]
+                for thread in closing:
+                    thread.start()
+                for thread in closing:
+                    thread.join(max(0, end - time.monotonic()))
             time.sleep(0.2)
+
+    # ---- carrying on after the orchestrator stopped ----
+    def recover(self, crashed):
+        """Before any work is taken: make the jobs that were cut off wait for a slot again. `crashed`: nobody
+        asked for that, so it counts against the steps that were under way."""
+        kept = set()
+        for job in self.store.all():
+            halt = self.store.folder(job["id"]) / "halt"
+            stage = job.get("stage")
+            if stage in FINAL or stage in ("ready", "needs-human") or stage == "queued" and job.get("answered"):
+                halt.unlink(missing_ok=True)
+                continue
+            if stage == "queued" and job.get("next") == "spec":
+                self._finish_taking(job)
+            if stage == "build" and job.get("builder"):
+                kept.update(self._save_left_behind(job))
+            since = job.get("updated") or now()
+            asked = halt.read_text(encoding="utf-8") if halt.is_file() else None
+            twice = self._count_interruption(job) if crashed and not asked else None
+            if asked == "reject":
+                job.update(stage="rejected", reason=None, note="rejected by you", decision="REJECT (human)")
+            elif asked:
+                job.update(stage="needs-human", reason="stopped", note="stopped by you")
+            elif twice:
+                job.update(stage="needs-human", reason="failed", note=f"{twice} was interrupted twice by a crash")
+            else:
+                self._queue_again(job, "to carry on where it stopped")
+                job["answered"] = since  # ahead of what was answered afterwards
+            self.store.save(job)
+            halt.unlink(missing_ok=True)
+            log.info("%s: %s %s", job["id"], job["stage"], job["note"])
+        self.sandboxes.sweep(kept)
+
+    def _count_interruption(self, job):
+        """Count the steps that were under way. The first of them now interrupted twice, or None."""
+        stage, following = job.get("stage"), job.get("next")
+        if stage == "review":
+            steps = [f"{kind} review" for kind, verdict in job["reviews"].items() if verdict == "pending"]
+        elif stage == "approval":
+            steps = ["publishing" if following == "publish" else "approval"]
+        else:  # a build that finished has moved on; "queued" had not started a step
+            steps = [stage] if stage in ("spec", "build") and following == stage else []
+        counted = job.setdefault("crashes", {})
+        for step in steps:
+            key = f"{step}, round {job['round']}"
+            counted[key] = counted.get(key, 0) + 1
+        return next((step for step in steps if counted[f"{step}, round {job['round']}"] >= 2), None)
+
+    def _finish_taking(self, job):
+        """A crash may have fallen between making the job and marking its line, which would then run again."""
+        if self.source.mentions(job["id"]):
+            return
+        wanted = source.key(job["project"], job["feature"], job.get("parent"))
+        for item in self.source.usable():
+            if source.key(item.project, item.text, item.parent) == wanted:
+                self.source.taken(item, job["id"], job.get("track"))
+                return
+
+    def _save_left_behind(self, job):
+        """Save the half-finished change from a builder's sandbox that a crash left. Returns the names of
+        sandboxes to keep, as their work could not be saved."""
+        clone = self.home / "clones" / job["project"]
+        try:
+            sandbox = self.sandboxes.recover(clone, job, job["builder"])
+            if not sandbox:
+                return ()
+            sandbox.stop()  # the agent may still be running in it
+        except Exception as error:
+            log.warning("%s: could not reach its old sandbox %s: %s", job["id"], job["builder"], error)
+            return (job["builder"],)
+        if self._save_work(job, clone, sandbox):
+            return ()
+        log.warning("%s: sandbox %s is kept until the next start", job["id"], sandbox.name)
+        return (sandbox.name,)
 
     def _next_item(self):
         """The first queued item whose project is not held, and the template to run it on."""
@@ -360,6 +437,7 @@ class Runner:
             if running:  # the thread running it writes the outcome
                 halting = slot.halt or slot.over
                 slot.halt = "reject" if "reject" in (action, slot.halt) else "stop"
+                write(self.store.folder(job_id) / "halt", slot.halt)  # kept if the orchestrator ends first
                 if not halting:
                     threading.Thread(target=self._halting, args=(job_id, slot), daemon=True).start()
                 return
@@ -370,17 +448,20 @@ class Runner:
             elif action == "reject":
                 job.update(stage="rejected", decision="REJECT (human)", note="rejected by you", answered=None)
             else:
+                job.pop("crashes", None)
                 if note and action in ("retry", "request-changes"):
                     self._add_note(job_id, note)
                 if action == "approve":
                     if job.get("reason") in ("ci-failing", "not-this-change"):
                         job["ci_accepted"] = job.get("commit")  # this commit's failure is not to be fixed again
                     job.update(next="publish", decision="APPROVE (human)", fixing=False)
+                    job.pop("fix_from", None)
                 elif action == "request-changes":
                     # the running CI result no longer matters, and the automatic fixes start again
                     (self.store.folder(job_id) / "ci-failure.md").unlink(missing_ok=True)
                     job.update(ci=None, ci_fixes=0, ci_accepted=None, fixing=False,
                                rebase=bool(job.get("conflict")))
+                    job.pop("fix_from", None)
                     self._send_back(job)
                 job["holding"] = not self._held_by_another(job)  # else it waits for the track
                 self._queue_again(job, action.replace("-", " "))
@@ -541,6 +622,7 @@ class Runner:
                 self._send_back(job)
                 job["holding"] = True  # nothing is built on a broken change
                 job.update(ci_fixes=job.get("ci_fixes", 0) + 1, fixing=True)
+                job.pop("fix_from", None)
                 self._queue_again(job, f"CI fix {job['ci_fixes']} of {self.settings.max_ci_fixes}: "
                                        f"{', '.join(job['ci']['failed'])}")
             elif needs:
@@ -752,6 +834,7 @@ class Runner:
                 outcome = {"stage": "needs-human", "reason": "stopped", "note": "stopped by you"}
             job.update(outcome)
             self.store.save(job)
+            (self.store.folder(job["id"]) / "halt").unlink(missing_ok=True)
             del self.slots[job["id"]]
 
     def _move(self, job, stage, **changes):
@@ -759,16 +842,23 @@ class Runner:
         self.store.save(job)
 
     def _step(self, job, name, work, reason="failed"):
-        """One piece of work that succeeds, or is retried once with a fresh session."""
-        for attempt in (1, 2):
+        """One piece of work that succeeds, or is retried once with a fresh session. A failure that the Mac
+        sleeping may have caused does not count."""
+        failures = 0
+        while True:
             self._check_halt(job["id"])
+            before = host.clocks()
             try:
                 return work()
             except NeedsHuman:
                 raise  # trying again would not help
             except Exception as error:
                 self._check_halt(job["id"])  # it failed because it was stopped
-                if attempt == 2:
+                if host.slept_since(before):
+                    log.warning("%s was cut off by sleep, running it again: %s", name, error)
+                    continue
+                failures += 1
+                if failures == 2:
                     raise NeedsHuman(f"{name} failed twice: {error}", reason)
                 log.warning("%s failed, retrying: %s", name, error)
 
@@ -799,6 +889,8 @@ class Runner:
                 nonlocal builder
                 if not builder:
                     builder = kept.enter_context(self._sandbox(clone, job, saved_patch(folder), reviewing=False))
+                    job["builder"] = builder.name  # so that its work can be saved after a crash
+                    self.store.save(job)
                 return builder
 
             if job["next"] == "spec":
@@ -842,6 +934,8 @@ class Runner:
 
     def _build(self, job, clone, sandbox):
         folder = self.store.folder(job["id"])
+        if job.get("fixing") and "fix_from" not in job:  # what a CI fix has to change
+            job["fix_from"] = digest(saved_patch(folder))
         self._move(job, "build")
         self._read_base(job)
         try:
@@ -849,18 +943,20 @@ class Runner:
                 "builder", sandbox, job, spec=read_text(folder / "spec.md"),
                 reviews=saved_reviews(folder, job["round"] - 1)))
             patch, shots = sandbox.staged_patch(), sandbox.screenshots()
-        except Exception:
+        except BaseException:  # `stop` too
             self._salvage(job, clone, sandbox)
             raise
         report = built["report"]
         if job.get("fixing"):  # the first build of a CI fix
             self._check_ci_fix(job, built, patch)
             job["fixing"] = False
+            job.pop("fix_from", None)
         change = self._keep_patch(clone, job, patch)  # work is saved out of the sandbox
         self._save_screenshots(folder, shots)
         self._add_build(job, report)
         refuse_ci(change)
         job["next"] = "review"
+        self.store.save(job)
 
     def _add_build(self, job, report):
         path = self.store.folder(job["id"]) / "build.md"
@@ -869,7 +965,7 @@ class Runner:
     def _check_ci_fix(self, job, built, patch):
         """A failure that is not the change's doing, or a fix that fixes nothing, goes to the engineer."""
         why = " ".join(built["not_this_change"].split())[:LONGEST_REASON]
-        unchanged = patch == saved_patch(self.store.folder(job["id"]))
+        unchanged = digest(patch) == job["fix_from"]
         if why or unchanged:
             self._add_build(job, built["report"])
         if why:
@@ -892,14 +988,24 @@ class Runner:
 
     def _salvage(self, job, clone, sandbox):
         """Save what a builder that did not finish has done so far, as far as that can still be done."""
-        folder = self.store.folder(job["id"])
         with self._lock:
             self.slots[job["id"]].live.discard(sandbox)  # no longer to be stopped
+        if not self._save_work(job, clone, sandbox) and self._stopping:
+            sandbox.keep = True  # the next start tries again
+
+    def _save_work(self, job, clone, sandbox):
+        """False if the change and screenshots could not be got out of the sandbox."""
         try:
-            self._keep_patch(clone, job, sandbox.salvage())
-            self._save_screenshots(folder, sandbox.screenshots())
+            patch = sandbox.salvage()
+            try:
+                self._keep_patch(clone, job, patch)
+            except NeedsHuman as refused:  # it must not come out, and trying again would not change that
+                log.warning("%s: %s", job["id"], refused)
+            self._save_screenshots(self.store.folder(job["id"]), sandbox.screenshots())
         except Exception as error:
             log.warning("%s: could not save the unfinished work: %s", job["id"], error)
+            return False
+        return True
 
     def _save_screenshots(self, folder, found):
         """Make the job's screenshots what the builder's are now."""
@@ -936,7 +1042,7 @@ class Runner:
                         kind = running[done]
                         try:
                             review = done.result()
-                        except NeedsHuman as error:
+                        except (NeedsHuman, Shutdown) as error:
                             failed = error  # let the others finish: their reviews are kept
                             continue
                         write(round_folder / f"review-{kind}.md", review_text(review))
@@ -1031,7 +1137,8 @@ class Runner:
         finally:
             with self._lock:
                 self.slots[job["id"]].live.discard(sandbox)
-            sandbox.remove()
+            if not sandbox.keep:
+                sandbox.remove()
 
 
 def named(paths):
@@ -1050,6 +1157,10 @@ def refuse_ci(change):
 
 def read_text(path):
     return path.read_text(encoding="utf-8") if path.is_file() else ""
+
+
+def digest(patch):
+    return None if patch is None else hashlib.sha256(patch).hexdigest()
 
 
 def saved_patch(folder):

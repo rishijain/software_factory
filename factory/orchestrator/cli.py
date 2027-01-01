@@ -1,6 +1,7 @@
 """The commands, and putting the parts together."""
 import argparse
 import logging
+import os
 import shlex
 import threading
 import time
@@ -90,17 +91,20 @@ def watch(runner):
 
 
 def serve(home, fake):
-    """The background process: give slots to jobs until told to stop."""
+    """The worker: give slots to jobs until told to stop. `run` supervises it."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
-    with host.running(home):
+    supervisor = os.getppid()
+    with host.working(home) as crashed:
         build_templates(home).forget_failures()  # a start is a chance to try failed builds again
         runner = build_runner(home, fakes.FakeAgents(), fakes.FakeSandboxes()) if fake else real_runner(home)
         port = runner.settings.dashboard_port
-        dashboard.serve(home, port, runner.running, runner.decide, runner.pause)
-        log.info("started%s; dashboard at %s", ", with fake agents and sandboxes" if fake else "", dashboard.url(port))
-        threading.Thread(target=watch, args=(runner,), daemon=True).start()
         try:
-            while True:
+            runner.recover(crashed)  # before the dashboard, which takes decisions
+            dashboard.serve(home, port, runner.running, runner.decide, runner.pause)
+            log.info("started%s; dashboard at %s", ", with fake agents and sandboxes" if fake else "",
+                     dashboard.url(port))
+            threading.Thread(target=watch, args=(runner,), daemon=True).start()
+            while os.getppid() == supervisor:
                 try:
                     busy = runner.start_next()
                 except Exception:  # a broken queue or registry must not end the orchestrator
@@ -108,15 +112,19 @@ def serve(home, fake):
                     busy = False
                 if not busy:
                     time.sleep(1)
+            log.warning("the process supervising this one has gone: stopping")
         except host.Stop:
-            runner.shut_down()
-            log.info("stopped")
+            pass
+        runner.shut_down()
+        log.info("stopped")
 
 
 def status(home):
     pid = host.running_pid(home)
     print(f"running (pid {pid}); dashboard: {dashboard.url(settings.load(home).dashboard_port)}" if pid
           else "not running")
+    if not pid and host.gave_up(home):
+        print(f"  {host.gave_up(home)}")
     if jobs.paused(home):
         print("new queue lines are paused; resume them on the dashboard")
     found = jobs.JobStore(home).all()
@@ -134,7 +142,7 @@ def status(home):
 
 def main(argv):
     parser = argparse.ArgumentParser(prog="orchestrator")
-    parser.add_argument("command", choices=("start", "stop", "status", "run", "build"))
+    parser.add_argument("command", choices=("start", "stop", "status", "run", "work", "build"))
     parser.add_argument("project", nargs="?", help="for `build`: the project whose template to build")
     parser.add_argument("--home", type=Path, default=Path(__file__).resolve().parents[1],
                         help="the factory folder (default: the one holding this program)")
@@ -147,19 +155,22 @@ def main(argv):
     try:
         if args.command == "build":
             return build(home, args.project)
-        if args.command in ("start", "run"):
+        if args.command == "work":  # what `run` starts, and starts again after a crash
+            serve(home, args.fake)
+        elif args.command in ("start", "run"):
             why = None if args.fake else refusal(home, sbx.Sbx())
             if why:
                 print(why)
                 return 1
             port = settings.load(home).dashboard_port  # fail here, where the engineer can see it
+            options = ["--fake"] if args.fake else []
             if args.command == "run":
-                serve(home, args.fake)
+                return host.supervise(home, host.command_line(home, "work", options))
             elif not host.running_pid(home) and not dashboard.port_is_free(port):
                 print(f"Port {port} is in use. Stop what is using it, or set dashboard_port in config.json.")
                 return 1
             else:
-                pid = host.start(home, ["--fake"] if args.fake else [])
+                pid = host.start(home, options)
                 print(f"started (pid {pid}); dashboard: {dashboard.url(port)}")
         elif args.command == "stop":
             print("stopped" if host.stop(home) else "not running")

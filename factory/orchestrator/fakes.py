@@ -1,6 +1,7 @@
 """Stand-ins for agents, sandboxes and GitHub, so the whole job life can run without Claude, Docker or a network."""
 import shutil
 import tempfile
+from pathlib import Path
 
 import gitcmd
 from sandboxes import Sandbox
@@ -22,6 +23,14 @@ class FakeSandboxes:
         gitcmd.git(path, "clone", "-q", "--no-hardlinks", str(clone), ".")
         gitcmd.git(path, "checkout", "-q", "--detach", base_commit)
         return FakeSandbox(path, base_commit)
+
+    def recover(self, clone, job, name):
+        found = Path(name)
+        ours = found.name.startswith("factory-fake-") and found.is_dir()
+        return FakeSandbox(found, job["base_commit"]) if ours else None
+
+    def sweep(self, keep=()):
+        pass  # a folder in the temporary directory is left to the system
 
 
 class FakeGitHub:

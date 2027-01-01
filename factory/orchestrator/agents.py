@@ -119,7 +119,7 @@ class RealAgents:
                  "policy.md": (self.home / "policy.md").read_bytes()}
         for path in sorted(folder.rglob("*")):
             name = path.relative_to(folder).as_posix()
-            if not path.is_file() or name in ("job.json", "change.patch") or name.startswith("logs/") \
+            if not path.is_file() or name in ("job.json", "change.patch", "halt") or name.startswith("logs/") \
                     or name.endswith(".tmp"):
                 continue
             # a reviewer does not see what the others say in the same round

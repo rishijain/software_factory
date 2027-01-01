@@ -56,7 +56,7 @@ class StandIn:
         self.boxes.pop(name, None)
         shutil.rmtree(self.root / name, ignore_errors=True)
 
-    def read(self, name, *command, stdin=b"", env=None, workdir=None, timeout=0):
+    def read(self, name, *command, stdin=b"", env=None, workdir=None, timeout=0, limit=0):
         box = self.boxes[name]
         here = lambda text: str(text).replace(sandboxes.SCRATCH, str(self.root / name / "scratch")) \
             .replace(box["clone"], str(self.root / name / "repo"))

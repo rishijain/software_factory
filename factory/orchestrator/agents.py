@@ -19,6 +19,7 @@ SCREENSHOT_SCRIPT = Path(__file__).parent / "screenshot.py"
 CREDENTIALS = {"subscription": "CLAUDE_CODE_OAUTH_TOKEN", "api_key": "ANTHROPIC_API_KEY"}
 
 REVIEWERS = ("security", "ux", "ui", "code")
+LARGEST_RESULT = 200_000  # characters of one step's report, as JSON
 
 _text = {"type": "string"}
 _list = {"type": "array", "items": _text}
@@ -62,6 +63,8 @@ def call(agents, role, sandbox, inputs):
     result = agents.run(role, sandbox, inputs)
     if not _fits(result, SCHEMAS[role]):
         raise AgentError(f"{role} returned no usable result")
+    if len(json.dumps(result, ensure_ascii=False)) > LARGEST_RESULT:
+        raise AgentError(f"{role}'s report is too long")
     return result
 
 
@@ -99,6 +102,9 @@ class RealAgents:
             except sbx.SbxTimeout:
                 sandbox.interrupt()
                 raise AgentError(f"{role} took more than {minutes} minutes")
+            except sbx.SbxTooMuch:
+                sandbox.interrupt()  # the agent is still writing
+                raise AgentError(f"{role} wrote too much output")
             except (sbx.SbxError, AgentError):
                 if sandbox.interruptions == interruptions:
                     raise
@@ -145,7 +151,7 @@ class RealAgents:
                    *command]
         try:
             output = sandbox.read(*command, workdir=sandbox.path, env=sandbox.declaration.env, timeout=seconds)
-        except sbx.SbxTimeout:
+        except (sbx.SbxTimeout, sbx.SbxTooMuch):
             raise
         except sbx.SbxError as error:
             output = getattr(error, "output", b"")

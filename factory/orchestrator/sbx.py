@@ -1,11 +1,15 @@
 """The `sbx` (Docker Sandboxes) command. Everything that runs it goes through here."""
 import json
+import os
 import shlex
 import subprocess
+import tempfile
+import time
 
 STOCK_IMAGE = "docker/sandbox-templates:claude-code"
 POSTGRES_START = ["sudo", "pg_ctlcluster", "18", "main", "start"]
 SHORT, LONG = 600, 3600  # seconds
+MOST_OUTPUT = 100_000_000  # bytes from one command in a sandbox
 
 
 class SbxError(RuntimeError):
@@ -14,6 +18,40 @@ class SbxError(RuntimeError):
 
 class SbxTimeout(SbxError):
     pass
+
+
+class SbxTooMuch(SbxError):
+    pass
+
+
+def _bounded(command, stdin, timeout, limit):
+    """Run a command, ending it if it writes more than `limit` bytes: what is in a sandbox is not to be trusted
+    to stop. Returns (exit code, stdout, stderr)."""
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=out, stderr=err) as process:
+            end = time.monotonic() + timeout
+
+            def too_much():
+                return sum(os.fstat(file.fileno()).st_size for file in (out, err)) > limit
+
+            try:
+                while True:
+                    try:
+                        process.communicate(stdin, timeout=min(0.2, max(0, end - time.monotonic())))
+                        break
+                    except subprocess.TimeoutExpired:
+                        stdin = None  # the first call keeps it, and goes on writing it
+                        if too_much():
+                            raise SbxTooMuch(f"wrote more than {limit} bytes")
+                        if time.monotonic() >= end:
+                            raise
+                if too_much():
+                    raise SbxTooMuch(f"wrote more than {limit} bytes")
+            finally:
+                process.kill()  # nothing to do if it has ended
+        out.seek(0)
+        err.seek(0)
+        return process.returncode, out.read(), err.read()
 
 
 class Sbx:
@@ -38,23 +76,23 @@ class Sbx:
             raise SbxError(f"sbx {args[0]} failed with exit {done.returncode}" + (f": {output[-600:]}" if output else ""))
         return output
 
-    def read(self, name, *command, stdin=b"", env=None, workdir=None, timeout=SHORT):
+    def read(self, name, *command, stdin=b"", env=None, workdir=None, timeout=SHORT, limit=MOST_OUTPUT):
         """Run a command in a sandbox and return its standard output as it is, errors kept apart."""
         options = [*(["-w", str(workdir)] if workdir else []),
                    *(x for k, v in (env or {}).items() for x in ("-e", f"{k}={v}"))]
         full = [self.program, "--no-input", "exec", "-i", *options, name, *map(str, command)]
         try:
-            done = subprocess.run(full, input=stdin, capture_output=True, timeout=timeout)
+            code, out, err = _bounded(full, stdin, timeout, limit)
         except subprocess.TimeoutExpired:
             raise SbxTimeout(f"took more than {timeout // 60} minutes")
         except OSError as error:
             raise SbxError(f"can't run sbx: {error}")
-        if done.returncode:
-            said = (done.stderr or done.stdout).decode(errors="replace").strip()[-600:]
-            failure = SbxError(f"{command[0]} failed in the sandbox with exit {done.returncode}: {said}")
-            failure.output = done.stdout
+        if code:
+            said = (err or out).decode(errors="replace").strip()[-600:]
+            failure = SbxError(f"{command[0]} failed in the sandbox with exit {code}: {said}")
+            failure.output = out
             raise failure
-        return done.stdout
+        return out
 
     def _listing(self, *args):
         """The JSON a command prints. Errors go elsewhere, so that a warning can't spoil it."""

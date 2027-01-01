@@ -3,6 +3,7 @@ import os
 import tempfile
 
 import gitcmd
+import guards
 import source
 
 
@@ -34,6 +35,8 @@ class LocalPublisher:
         if not patch:
             raise PublishError("there is no change to commit")
         clone, branch = self.home / "clones" / job["project"], f"refs/heads/{job['branch']}"
+        if guards.inspect(clone, job["base_commit"], patch).ci:
+            raise PublishError("the change touches CI config, which the factory never pushes")
         with tempfile.TemporaryDirectory() as scratch:  # a private index: nothing is checked out
             env = {"GIT_INDEX_FILE": os.path.join(scratch, "index")}
             gitcmd.git(clone, "read-tree", job["base_commit"], env=env)

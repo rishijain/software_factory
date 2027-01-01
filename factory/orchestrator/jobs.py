@@ -10,6 +10,7 @@ import threading
 import time
 
 import agents as calling
+import guards
 import templates
 
 log = logging.getLogger("orchestrator")
@@ -23,6 +24,7 @@ CHOICES = {
     "ci-config": ("request-changes", "reject"),
 }
 LONGEST_NOTE = 2000
+LONGEST_SUBJECT = 200
 
 
 def choices(job, running):
@@ -292,7 +294,7 @@ class Runner:
             def the_builder():
                 nonlocal builder
                 if not builder:
-                    builder = kept.enter_context(self._sandbox(clone, job, saved_patch(folder)))
+                    builder = kept.enter_context(self._sandbox(clone, job, saved_patch(folder), reviewing=False))
                 return builder
 
             if job["next"] == "spec":
@@ -303,20 +305,20 @@ class Runner:
                 job.update(next="build", round=1)
             while job["next"] in ("build", "review"):
                 if job["next"] == "build":
-                    self._build(job, the_builder())
+                    self._build(job, clone, the_builder())
                     builder.stop()  # one running sandbox per job
                 self._review(job, clone)
                 if all(verdict == "PASS" for verdict in job["reviews"].values()):
                     job["next"] = "approval"
                 elif job["round"] >= job["round_limit"]:
-                    raise NeedsHuman("review rounds used up", "rounds")
+                    raise NeedsHuman("review rounds used up" + also_changed(self._change(clone, job)), "rounds")
                 else:
                     self._end_round(job)
                     job["next"] = "build"
                     self._new_round(job)
         if job["next"] == "approval":
             self._approve(job, clone)
-        self._publish(job)
+        self._publish(job, clone)
 
     def _end_round(self, job):
         if len(job["history"]) < job["round"]:
@@ -325,28 +327,43 @@ class Runner:
     def _new_round(self, job):
         job.update(round=job["round"] + 1, reviews=dict.fromkeys(calling.REVIEWERS, "pending"))
 
-    def _build(self, job, sandbox):
+    def _build(self, job, clone, sandbox):
         folder = self.store.folder(job["id"])
         self._move(job, "build")
         try:
             report = self._step("build", lambda: self._call(
                 "builder", sandbox, job, spec=read_text(folder / "spec.md"),
                 reviews=saved_reviews(folder, job["round"] - 1)))["report"]
-            write(folder / "change.patch", sandbox.staged_patch())  # work is saved out of the sandbox
-            self._save_screenshots(folder, sandbox.screenshots())
+            patch, shots = sandbox.staged_patch(), sandbox.screenshots()
         except Exception:
-            self._salvage(job, sandbox)
+            self._salvage(job, clone, sandbox)
             raise
+        change = self._keep_patch(clone, job, patch)  # work is saved out of the sandbox
+        self._save_screenshots(folder, shots)
         write(folder / "build.md", read_text(folder / "build.md") + f"## Round {job['round']}\n\n{report}\n")
+        refuse_ci(change)
         job["next"] = "review"
 
-    def _salvage(self, job, sandbox):
+    def _keep_patch(self, clone, job, patch):
+        """Save a change from a sandbox, unless it is one that must not come out."""
+        try:
+            change = guards.inspect(clone, job["base_commit"], patch)
+        except guards.Unsafe as why:
+            raise NeedsHuman(f"the change was refused: {why}")
+        write(self.store.folder(job["id"]) / "change.patch", patch)
+        return change
+
+    def _change(self, clone, job):
+        """What the saved change touches."""
+        return guards.inspect(clone, job["base_commit"], saved_patch(self.store.folder(job["id"])))
+
+    def _salvage(self, job, clone, sandbox):
         """Save what a builder that did not finish has done so far, as far as that can still be done."""
         folder = self.store.folder(job["id"])
         with self._lock:
             self._live.discard(sandbox)  # no longer to be stopped
         try:
-            write(folder / "change.patch", sandbox.salvage())
+            self._keep_patch(clone, job, sandbox.salvage())
             self._save_screenshots(folder, sandbox.screenshots())
         except Exception as error:
             log.warning("%s: could not save the unfinished work: %s", job["id"], error)
@@ -357,8 +374,11 @@ class Runner:
         for old in shots.glob("*.png"):
             if old.name not in found:
                 old.unlink()
-        for name, data in found.items():
-            write(shots / name, data)
+        for name, data in list(found.items())[:guards.MOST_SCREENSHOTS]:
+            if guards.is_screenshot(name, data):
+                write(shots / name, data)
+            else:
+                log.warning("left behind a screenshot with a bad name, size or content: %r", name[:100])
 
     def _review(self, job, clone):
         """The reviewers still to report this round, in parallel, sharing one fresh sandbox."""
@@ -403,13 +423,18 @@ class Runner:
                 build=read_text(folder / "build.md"), reviews=saved_reviews(folder, job["round"])))
         write(folder / "decision.md", decision_text(decision))
         job["decision"] = decision["decision"]
-        job["subject"] = (decision["commit_message"].strip().splitlines() or [None])[0]
+        subject = (decision["commit_message"].strip().splitlines() or [""])[0]
+        job["subject"] = "".join(c for c in subject if c.isprintable())[:LONGEST_SUBJECT] or None
+        change = self._change(clone, job)
         if decision["decision"] == "ESCALATE":
-            raise NeedsHuman(decision["for_human"] or "the approver escalated", "escalated")
+            raise NeedsHuman((decision["for_human"] or "the approver escalated") + also_changed(change), "escalated")
+        if change.agent_files:  # whatever the approver says
+            raise NeedsHuman(f"it changes what instructs Claude here: {named(change.agent_files)}", "agent-files")
         job["next"] = "publish"
 
-    def _publish(self, job):
+    def _publish(self, job, clone):
         self._move(job, "approval")
+        refuse_ci(self._change(clone, job))  # never pushed, however the job got here
         patch = saved_patch(self.store.folder(job["id"]))
         job["commit"] = self._step("publishing", lambda: self.publisher.publish(
             job, patch, job.get("subject") or job["title"]), "publishing")
@@ -418,12 +443,19 @@ class Runner:
         return calling.call(self.agents, role, sandbox, {"job": dict(job), **inputs})
 
     @contextlib.contextmanager
-    def _sandbox(self, clone, job, patch=None):
-        """A sandbox that lasts as long as the block, carrying the staged change if there is one."""
+    def _sandbox(self, clone, job, patch=None, reviewing=True):
+        """A sandbox that lasts as long as the block, carrying the staged change if there is one.
+
+        A reviewing one has the base branch's CLAUDE.md and .claude/ on disk, whatever the change does to them.
+        """
+        change = guards.inspect(clone, job["base_commit"], patch)
+
         def create():
             sandbox = self.sandboxes.create(clone, job)
             try:
                 sandbox.apply(patch)
+                if reviewing:
+                    sandbox.use_base(change.agent_files)
             except Exception:
                 sandbox.remove()
                 raise
@@ -439,6 +471,20 @@ class Runner:
             with self._lock:
                 self._live.discard(sandbox)
             sandbox.remove()
+
+
+def named(paths):
+    shown = ", ".join(repr(path)[1:-1][:100] for path in paths[:5])
+    return shown + (f" and {len(paths) - 5} more" if len(paths) > 5 else "")
+
+
+def also_changed(change):
+    return f". It also changes what instructs Claude here: {named(change.agent_files)}" if change.agent_files else ""
+
+
+def refuse_ci(change):
+    if change.ci:
+        raise NeedsHuman(f"it changes CI config, which the factory never pushes: {named(change.ci)}", "ci-config")
 
 
 def read_text(path):

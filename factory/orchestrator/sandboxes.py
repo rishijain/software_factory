@@ -5,7 +5,6 @@ A sandbox provider has `create(clone, job) -> Sandbox`, a private checkout at th
 import contextlib
 import io
 import logging
-import re
 import secrets
 import tarfile
 import threading
@@ -13,6 +12,7 @@ from pathlib import Path
 
 import declarations
 import gitcmd
+import guards
 import sbx as sandbox_cli
 
 log = logging.getLogger("orchestrator")
@@ -20,8 +20,9 @@ log = logging.getLogger("orchestrator")
 CLAUDE_HOST = "api.anthropic.com"
 SCRATCH = "/tmp/factory"  # in the sandbox, outside the clone
 SCREENSHOTS = f"{SCRATCH}/screenshots"
-SCREENSHOT_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,60}\.png")
-LARGEST_SCREENSHOT, MOST_SCREENSHOTS = 5_000_000, 20
+# The same patch whatever the sandbox's own Git settings say.
+PATCH = ("diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color",
+         "--src-prefix=a/", "--dst-prefix=b/")
 
 
 class Sandbox:
@@ -32,16 +33,23 @@ class Sandbox:
         self.base_commit = base_commit
 
     def staged_patch(self):
-        return gitcmd.git(self.path, "diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv",
-                          self.base_commit)
+        return self.git(*PATCH, self.base_commit)
+
+    def git(self, *args, **options):
+        return gitcmd.git(self.path, *args, **options)
 
     def apply(self, patch):
         if patch:
-            gitcmd.git(self.path, "apply", "--index", "--binary", "--whitespace=nowarn", stdin=patch)
+            self.git("apply", "--index", "--binary", "--whitespace=nowarn", stdin=patch)
+
+    def use_base(self, paths):
+        """Put these files on disk as the base commit has them. What is staged stays staged."""
+        if paths:
+            self.git("--literal-pathspecs", "restore", f"--source={self.base_commit}", "--worktree", "--", *paths)
 
     def salvage(self):
         """The patch of everything changed so far, staged or not, even after `close`."""
-        gitcmd.git(self.path, "add", "-A")
+        self.git("add", "-A")
         return self.staged_patch()
 
     def stop(self):
@@ -96,17 +104,10 @@ class SbxSandbox(Sandbox):
         self.read("sh", "-c", 'rm -rf "$1" && mkdir -p "$1" && tar -x -C "$1"', "sh", folder,
                   stdin=packed.getvalue())
 
-    def staged_patch(self):
-        return self.git("diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", self.base_commit)
-
     def salvage(self):
         self._closed = False
         self.git("add", "-A")
         return self.staged_patch()
-
-    def apply(self, patch):
-        if patch:
-            self.git("apply", "--index", "--binary", "--whitespace=nowarn", stdin=patch)
 
     def screenshots(self):
         # Regular files only: a link must not be followed. Read through exec, so no file lands on the Mac by itself.
@@ -115,10 +116,16 @@ class SbxSandbox(Sandbox):
         found = {}
         for entry in sorted(filter(None, listed.split("\0"))):
             size, _, name = entry.partition(" ")
-            if SCREENSHOT_NAME.fullmatch(name) and int(size) <= LARGEST_SCREENSHOT and len(found) < MOST_SCREENSHOTS:
-                found[name] = self.read("head", "-c", LARGEST_SCREENSHOT, f"{SCREENSHOTS}/{name}")
-            else:
-                log.warning("%s: left behind a screenshot with a bad name, size or number: %r", self.name, name)
+            # The listing is the sandbox's word, so what is read is checked again.
+            if (guards.SCREENSHOT_NAME.fullmatch(name) and size.isdigit() and int(size) <= guards.LARGEST_SCREENSHOT
+                    and len(found) < guards.MOST_SCREENSHOTS):
+                data = self.read("head", "-c", guards.LARGEST_SCREENSHOT + 1, f"{SCREENSHOTS}/{name}",
+                                 limit=guards.LARGEST_SCREENSHOT + 1)
+                if guards.is_screenshot(name, data):
+                    found[name] = data
+                    continue
+            log.warning("%s: left behind a screenshot with a bad name, size, number or content: %r", self.name,
+                        name[:100])
         return found
 
     def stop(self):

@@ -158,6 +158,13 @@ machine only. It shows jobs, verdicts, reasons, next steps and queue lines not y
 An answered job waits for a slot, ahead of new queue lines, and carries on from where it stopped. Your notes are in
 its `rework.md`, which the agents read. The old `factory/dashboard.py` uses the same port, so don't run both.
 
+Whatever comes out of a sandbox is checked in code (`factory/orchestrator/guards.py`):
+- A change to CI config is never pushed. The job stops after the build, and you can only Request changes or Reject.
+- A change with paths or symlinks leading out of the project, or to Git's submodule settings, is refused.
+- Reviewers and the approver see the base branch's `CLAUDE.md` and `.claude/`. A change to them, or to a file they
+  bring in, waits for you even if the approver approves.
+- Patches, reports, screenshots and command output have size limits.
+
 Each agent's full output is in `factory/jobs/<id>/logs/`, and what the builder captured in `screenshots/`.
 
 It logs to `factory/orchestrator.log`. A job that `stop` interrupts is not resumed yet.

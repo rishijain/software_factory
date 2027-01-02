@@ -29,6 +29,8 @@ Settled while charting:
 
 <!-- one line per closed ticket -->
 
+- [Giving only research sandboxes the web](issues/02-web-for-research-sandboxes.md): possible per sandbox by the docs, but the Mac and home network need explicit deny rules and SSH needs closing off; untested.
+
 ## Not yet specified
 
 - The agents themselves: how many, their prompts and models (follows the questions stop, the result shape and the checker).

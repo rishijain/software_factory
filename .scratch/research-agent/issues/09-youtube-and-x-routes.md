@@ -27,3 +27,9 @@ First trial, 2027-01-02 ([script](../assets/09/try_grok_thread.py)), on a post a
 - The fetched result is encrypted in the response, so only Grok's retelling is available. Text not yet compared with X.
 - Cost $0.05 (4 posts, about 11,000 tokens).
 - Not yet tried: getting all replies by search, an author's multi-post thread, an old post.
+
+Second trial, same post, with `--all-replies`:
+
+- 154 posts from 119 authors: the 4 from the thread fetch and 150 from 26 keyword searches. More than the 142 replies reported earlier, on a post still getting replies. Grok says some may still be missing.
+- Cost $1.95: 202 posts fetched (more than were listed) and about 533,000 tokens.
+- One run that finds many replies, not proof that it finds all of them. Exact text still not compared with X.

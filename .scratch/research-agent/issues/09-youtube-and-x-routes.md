@@ -19,3 +19,11 @@ Both sites' terms forbid automated access, and X threads depend on a third party
 - The key should stay outside the sandbox, for example by having the orchestrator make the call.
 - Using it would change "free and public sources only" on the map.
 - Also raised: the engineer is willing to provide X credentials (a login session risks the account; the official API is paid).
+
+First trial, 2027-01-02 ([script](../assets/09/try_grok_thread.py)), on a post a few hours old:
+
+- A post's link works: `x_thread_fetch` was called with its ID.
+- It returned 4 posts: the main one and 3 of 142 replies.
+- The fetched result is encrypted in the response, so only Grok's retelling is available. Text not yet compared with X.
+- Cost $0.05 (4 posts, about 11,000 tokens).
+- Not yet tried: getting all replies by search, an author's multi-post thread, an old post.

@@ -30,6 +30,7 @@ Settled while charting:
 <!-- one line per closed ticket -->
 
 - [Giving only research sandboxes the web](issues/02-web-for-research-sandboxes.md): possible per sandbox by the docs, but the Mac and home network need explicit deny rules and SSH needs closing off; untested.
+- [Reading YouTube and X without a login](issues/01-reading-youtube-and-x.md): YouTube works with `yt-dlp`; X threads only through a third party; both sites forbid automated access; untested in a sandbox.
 
 ## Not yet specified
 

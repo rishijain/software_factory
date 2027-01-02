@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Software Factory</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <h1>Software Factory</h1>
+  <span id="status" role="status">connecting…</span>
+  <button id="pause" type="button" class="pause" hidden></button>
+</header>
+<p id="problem" class="problem" hidden></p>
+<p id="paused" class="paused" role="status" hidden></p>
+<p id="limit" class="paused" role="status" hidden></p>
+<section id="templates" aria-label="Projects needing attention" hidden></section>
+<main id="board"></main>
+<dialog id="details" aria-labelledby="d-title">
+  <button id="close" class="close" aria-label="Close">×</button>
+  <h2 id="d-title"></h2>
+  <p id="d-meta" class="muted mono"></p>
+  <p id="d-note"></p>
+  <pre id="d-next" class="next"></pre>
+  <p id="d-pr" hidden><a target="_blank" rel="noopener noreferrer">Open the pull request</a></p>
+  <label id="d-note-label" class="decision-note" hidden><span></span>
+    <textarea id="d-input" rows="3" maxlength="2000"></textarea></label>
+  <div id="d-actions" class="actions"></div>
+  <p id="d-error" role="alert"></p>
+  <div id="d-files" class="files"></div>
+  <pre id="d-doc" class="doc"></pre>
+  <div id="d-shots" class="shots"></div>
+</dialog>
+<script src="/app.js"></script>
+</body>
+</html>

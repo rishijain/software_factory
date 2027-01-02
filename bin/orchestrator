@@ -1,0 +1,11 @@
+#!/bin/sh
+# Short for `python3.12 factory/orchestrator`, from any folder. Link it into a folder on your PATH.
+self=$0
+while [ -L "$self" ]; do
+    target=$(readlink "$self")
+    case $target in
+        /*) self=$target ;;
+        *) self=$(dirname "$self")/$target ;;
+    esac
+done
+exec python3.12 "$(dirname "$self")/../factory/orchestrator" "$@"

@@ -1,0 +1,37 @@
+=== as is
+exit 0
+init tools ['Read', 'Bash', 'Write']
+is_error False structured None | text: The first sentence of the role instructions is:
+
+"You are the security reviewer for one round of one factory job."
+
+It comes right after a one-line preamble: "You are a Claude agent, built on Anthropi
+=== as is + --tools
+exit 0
+init tools ['Read', 'Grep', 'Glob', 'Bash', 'Write']
+is_error False structured None | text: "You are the security reviewer for one round of one factory job."
+=== as is + --allowedTools StructuredOutput
+exit 0
+init tools ['Read', 'Bash', 'Write']
+is_error False structured None | text: The first sentence of my role instructions is: "You are the security reviewer for one round of one factory job."
+tools: Read, Grep, Glob, Bash, Write, StructuredOutput
+=== StructuredOutput added to file tools
+exit 0
+init tools ['Read', 'Bash', 'Write', 'StructuredOutput']
+is_error False structured {'first_sentence': 'You are the security reviewer for one round of one factory job.'} | text: {"first_sentence":"You are the security reviewer for one round of one factory job."}
+=== resume of that, with --agent
+exit 0
+init tools ['Read', 'Bash', 'Write', 'StructuredOutput']
+is_error False structured {'first_sentence': 'You are the security reviewer for one round of one factory job.'} | text: {"first_sentence":"You are the security reviewer for one round of one factory job."}
+=== no tools line in file, --tools on command line
+exit 0
+init tools ['Bash', 'Glob', 'Grep', 'Read', 'StructuredOutput', 'Write']
+is_error False structured {'first_sentence': 'You are the security reviewer for one round of one factory job.'} | text: {"first_sentence":"You are the security reviewer for one round of one factory job."}
+=== project same-named agent, plain --agent
+exit 0
+init tools (all 26)
+is_error False structured {'first_sentence': "You are a Claude agent, built on Anthropic's Claude Agent SDK."} | text: {"first_sentence":"You are a Claude agent, built on Anthropic's Claude Agent SDK."}
+=== project same-named agent, --setting-sources user
+exit 0
+init tools ['Read', 'Bash', 'Write', 'StructuredOutput']
+is_error False structured {'first_sentence': 'You are the security reviewer for one round of one factory job.'} | text: {"first_sentence":"You are the security reviewer for one round of one factory job."}

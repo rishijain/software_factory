@@ -1,0 +1,17 @@
+# What a project needs and may reach inside a sandbox. Copy to projects/<project>.toml and edit.
+# Enforced by code. This example is a Rails app with Postgres.
+
+# Run as root when the project's template is built, where only Gemfile, Gemfile.lock and .ruby-version are.
+setup = [
+  "apt-get install -y --no-install-recommends imagemagick libvips-tools",
+  'ruby-build "$(sed s/^ruby-// .ruby-version)" /usr/local',
+  "bundle install --jobs 8",
+]
+services = ["postgres"]
+# Reachable while the template is built. Never Claude.
+setup_hosts = ["ports.ubuntu.com:80", "cache.ruby-lang.org:443", "rubygems.org:443", "index.rubygems.org:443"]
+# Reachable while a job runs, besides Claude.
+job_hosts = ["rubygems.org:443", "index.rubygems.org:443"]
+
+[env]  # made-up values only
+RAILS_ENV = "test"

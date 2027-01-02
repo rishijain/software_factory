@@ -19,8 +19,18 @@ The long-running program that takes work from the queue and drives each job to i
 _Avoid_: Daemon, runner
 
 **Job**:
-One feature for one project, on its way from the queue to a change the engineer can merge.
+One request for one project, on its way from the queue to a change the engineer can merge.
 _Avoid_: Task, ticket
+
+**Code job**:
+A job whose change is to a project's software.
+
+**Research job**:
+A job whose change is what was found out about the engineer's question, added to a research project.
+_Avoid_: Research task
+
+**Research project**:
+A project that holds research results rather than software.
 
 **Publish**:
 To hand a job's finished change to the engineer to merge.

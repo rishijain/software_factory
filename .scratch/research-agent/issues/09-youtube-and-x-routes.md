@@ -7,3 +7,15 @@ Blocked by:
 ## Question
 
 Both sites' terms forbid automated access, and X threads depend on a third party that learns every post asked for. Does the research agent use these routes, or only official ones plus text the engineer pastes? See [the findings](../research/01-reading-youtube-and-x.md).
+
+## Comments
+
+2027-01-02, not yet decided:
+
+- The engineer suggests Grok's API for X: its X Search tool has `x_thread_fetch`, "one post with its parent posts and replies" ([docs](https://docs.x.ai/developers/tools/x-search)). $5 per 1,000 posts fetched plus model tokens; needs an xAI API key, not an X login.
+- It can't be called directly: the model chooses. Ask for the post, then check in code that `x_thread_fetch` was used.
+- Not documented: whether a post's link works, whether every reply comes back, how old a thread can be, whether the exact post text is returned.
+- Trial before relying on it: fetch a thread the engineer knows and compare.
+- The key should stay outside the sandbox, for example by having the orchestrator make the call.
+- Using it would change "free and public sources only" on the map.
+- Also raised: the engineer is willing to provide X credentials (a login session risks the account; the official API is paid).
